@@ -96,15 +96,38 @@ In the adopting PR, mark the original `Superseded by ADR-NNN` and preserve
 its decision and rationale. A `**Touches:**` path that only moved with its
 code is a reference fix and may be corrected in place.
 
-A rule or record about specific code names those paths in a `**Touches:**`
-field (files, directories or globs), so that E8 notices when they are gone and
-E1 when a later change crosses them:
+**ADR anchors.** For every new or newly adopted ADR, including proposals
+and individual decisions in a shared file, read the implementation. Trace
+entry points, callers, configuration and executable instructions such as
+skill commands. Include each file where an edit could reverse this choice,
+even if unchanged in the diff. Exclude incidental edits and mere mentions.
+Never infer the choice from the diff. Before editing, save the expected
+mapping as described in [Verify ADR anchors](patch-workflow.md#verify-adr-anchors).
+
+Write one `**Touches:**` field directly below each decision's status and
+date, before any subheading. List exact repository-relative files in
+backticks. For an organizational choice with no governed file, replace
+`**Touches:**` with a single line beside the other metadata, for example
+`**No governed file:** Meeting chairs rotate by verbal agreement only.`
+The explanation must match the plan's `reason` after whitespace normalization.
+Never combine both fields or use this exception for missing evidence.
+If the project format or source prevents verification, report the gap and
+leave delivery pending.
+
+When a file disappears, trace its replacement and update the reference.
+If none exists, review what still implements the choice and whether the
+owner needs to revisit it. Never silently drop the last anchor or change
+status from a deletion alone. Leave unrelated legacy records alone.
+
+Give project rules about specific code a `**Touches:**` field too. E8 detects
+a missing file and E1 flags a later change. The reader still supports
+directories and globs in existing records and rules. Here is an inline ADR.
 
 ```markdown
-## <Short rule title>
+### ADR 1
 
-<1-2 sentences: what to do and why.>
-**Touches:** `src/retry.py`, `config/`
+**Status:** Accepted
+**Touches:** `src/retry.py`, `config/retries.toml`
 ```
 
 `check-decision-records.py` reads anchored rules in each `AGENTS.md` and ADRs

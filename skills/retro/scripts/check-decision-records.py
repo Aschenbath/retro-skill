@@ -69,8 +69,13 @@ Usage:
     uv run check-decision-records.py [--repo DIR] [--changed-file PATH ...]
         [--changed-files-from FILE|-] [--output-format json|text]
 
-Exit status: 0 when the check ran (findings are in the output), 2 on a usage
-error or an unreadable repository.
+    uv run check-decision-records.py [--repo DIR] --verify-anchors PLAN
+        [--output-format json|text]
+
+Verification compares selected new ADRs against independently chosen files
+and unrelated controls in a UTF-8 JSON plan. It requires exact file anchors.
+Exit status: 0 for a normal report (even with findings) or successful
+verification, 1 for failed verification, 2 for usage or input errors.
 """
 
 from __future__ import annotations
@@ -696,8 +701,9 @@ def _is_record_file(f: Path) -> bool:
 
 
 _NUMBERED_ADR = re.compile(r"^ADR[- ]?\d+\b", re.IGNORECASE)
+_BINDING_NAMES = r"accepted|approved|active|implemented|akzeptiert|angenommen|genehmigt|aktiv|umgesetzt"
 _BINDING = re.compile(
-    r"^(?:accepted|approved|active|implemented|akzeptiert|angenommen|genehmigt|aktiv|umgesetzt)"
+    rf"^(?:{_BINDING_NAMES})"
     r"(?=$|[.,:(·—–]|\s+(?:in\b|on\b|by\b|[(*·—–-]|\d))",
     re.IGNORECASE,
 )
@@ -787,8 +793,39 @@ def _section_ends(
     return ends
 
 
+_REASON = re.compile(rf"^{_BOLD}No governed file{_BOLD}:{_BOLD}(.*)$", re.IGNORECASE)
+
+
+def _adr_metadata(tokens: list[Token], verify: bool) -> dict:
+    rec = _parse_tokens(tokens)
+    if not verify:
+        return rec
+    # A quoted example cannot establish status, anchors or an exception.
+    own = []
+    depth = 0
+    for token in tokens:
+        if token.type in ("blockquote_open", "blockquote_close"):
+            depth += token.nesting
+        elif not depth:
+            own.append(token)
+    if len(own) != len(tokens) and _parse_tokens(own) != rec:
+        rec["status_conflict"] = True
+    rec["reasons"] = [
+        " ".join(match[1].split())
+        for token in own
+        if token.type == "inline"
+        for line in token.content.splitlines()
+        if (match := _REASON.match(line.strip()))
+    ]
+    return rec
+
+
 def _linked_records(
-    tokens: list[Token], fragments: set[str], problems: list[str], rel: str
+    tokens: list[Token],
+    fragments: set[str],
+    problems: list[str],
+    rel: str,
+    verify: bool,
 ) -> list[dict]:
     """Choose records by their own metadata before reading their subsections.
     A linked parent selects its descendants, but never inherits their fields.
@@ -821,7 +858,7 @@ def _linked_records(
         child = tokens[own_end + 1].content.lower() if own_end < ends[start] else ""
         if child == "status":
             own_end = headings[j + 2][0] if j + 2 < len(headings) else len(tokens)
-        rec = _parse_tokens(tokens[begin:own_end])
+        rec = _adr_metadata(tokens[begin:own_end], verify)
         numbered = bool(_NUMBERED_ADR.match(title))
         if (
             numbered
@@ -857,7 +894,7 @@ def _linked_records(
             t.type == "heading_open" and blocks[i + 1].content.lower() == "decision"
             for i, t in enumerate(blocks)
         )
-        if explicit or revisit or rec["touches"] or decision:
+        if explicit or revisit or rec["touches"] or decision or rec.get("reasons"):
             records.append(
                 {
                     **rec,
@@ -869,10 +906,10 @@ def _linked_records(
     return records
 
 
-def _standalone_records(tokens: list[Token]) -> list[dict]:
+def _standalone_records(tokens: list[Token], verify: bool) -> list[dict]:
     """Dedicated ADR directories keep the one-file convention, including YAML
     records without headings. Line 1 is the fallback for a headingless file."""
-    rec = _parse_tokens(tokens)
+    rec = _adr_metadata(tokens, verify)
     line = next(
         (
             t.map[0] + 1
@@ -884,7 +921,7 @@ def _standalone_records(tokens: list[Token]) -> list[dict]:
     return [{**rec, "line": line, "revisit": _revisit(tokens)}]
 
 
-def _adr_records(repo: Path, policy: dict) -> list[dict]:
+def _adr_records(repo: Path, policy: dict, *, verify: bool = False) -> list[dict]:
     # A missing guide does not hide records. Conflicts leave both sources unset.
     sources: dict[Path, set[str]] = {}
     if policy["adr_dir"]:
@@ -911,9 +948,9 @@ def _adr_records(repo: Path, policy: dict) -> list[dict]:
         rel = path.relative_to(repo).as_posix()
         tokens = _MD.parse(path.read_text(encoding="utf-8", errors="replace"))
         found = (
-            _standalone_records(tokens)
+            _standalone_records(tokens, verify)
             if policy["adr_dir"]
-            else _linked_records(tokens, fragments, policy["problems"], rel)
+            else _linked_records(tokens, fragments, policy["problems"], rel, verify)
         )
         for rec in found:
             records.append({"path": rel, "kind": "adr", **rec})
@@ -922,19 +959,29 @@ def _adr_records(repo: Path, policy: dict) -> list[dict]:
     return records
 
 
+def _binding_adr(rec: dict, status: str) -> bool:
+    return (
+        not rec.get("frontmatter_error")
+        and not rec.get("status_conflict")
+        and bool(_BINDING.match(status.strip()))
+        and not _REVOKED.search(_OTHER_STATUS.sub(" ", status))
+    )
+
+
+def _check_record(repo: Path, rec: dict) -> None:
+    rec["active"] = (
+        _is_active(rec["status"])
+        if rec["kind"] == "rule"
+        else _binding_adr(rec, rec["status"] or "")
+    )
+    rec["missing"] = [t for t in rec["touches"] if not anchor_exists(repo, t)]
+    rec["literal"] = [t for t in rec["touches"] if _exists_as_written(repo, t)]
+
+
 def collect_records(repo: Path, policy: dict) -> list[dict]:
     records = _rule_records(repo) + _adr_records(repo, policy)
     for rec in records:
-        rec["active"] = (
-            _is_active(rec["status"])
-            if rec["kind"] == "rule"
-            else not rec.get("frontmatter_error")
-            and not rec.get("status_conflict")
-            and bool(_BINDING.match((rec["status"] or "").strip()))
-            and not _REVOKED.search(_OTHER_STATUS.sub(" ", rec["status"]))
-        )
-        rec["missing"] = [t for t in rec["touches"] if not anchor_exists(repo, t)]
-        rec["literal"] = [t for t in rec["touches"] if _exists_as_written(repo, t)]
+        _check_record(repo, rec)
     return records
 
 
@@ -1030,14 +1077,20 @@ def _relative_changes(repo: Path, changed: list[str]) -> tuple[list[str], list[s
     return kept, ignored
 
 
-def build_report(repo: Path, changed: list[str]) -> dict:
+def _repo_policy(repo: Path) -> tuple[dict, str | None]:
     agents = _inside(repo, AGENTS_MD)
     agents_text = (
         agents.read_text(encoding="utf-8", errors="replace")
         if agents and agents.is_file()
         else None
     )
-    policy = read_policy(agents_text, repo)
+    return read_policy(
+        agents_text, repo
+    ), AGENTS_MD if agents_text is not None else None
+
+
+def build_report(repo: Path, changed: list[str]) -> dict:
+    policy, agents_name = _repo_policy(repo)
     records = collect_records(repo, policy)
     changed, ignored = _relative_changes(repo, changed)
     hits = changed_hits(records, changed)
@@ -1046,7 +1099,7 @@ def build_report(repo: Path, changed: list[str]) -> dict:
     return {
         "script": "check-decision-records.py",
         "repo": str(repo),
-        "agents_md": AGENTS_MD if agents_text is not None else None,
+        "agents_md": agents_name,
         "policy": policy,
         "summary": {
             "adr_records": len(adr),
@@ -1063,6 +1116,131 @@ def build_report(repo: Path, changed: list[str]) -> dict:
         "findings_total": len(findings),
         "findings": findings,
     }
+
+
+def _nonempty(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _plan_file(repo: Path, name: str) -> str:
+    """Use one unambiguous repository spelling for both sides of the test."""
+    if _nonempty(name) and "\\" not in name:
+        target = _inside(repo, name)
+        if target and target.is_file() and target.relative_to(repo).as_posix() == name:
+            return name
+    raise ValueError(f"expected an existing repository-relative file, got {name!r}")
+
+
+def _read_plan(repo: Path, plan: dict) -> tuple[dict, dict, list[str]]:
+    if not isinstance(plan, dict) or set(plan) - {"records", "controls"}:
+        raise ValueError("expected an object with records and optional controls")
+    items = plan.get("records")
+    controls = plan.get("controls", [])
+    if not isinstance(items, list) or not items or not isinstance(controls, list):
+        raise ValueError("expected a nonempty records list and a controls list")
+    expected = {}
+    reasons = {}
+    governed = set()
+    for item in items:
+        if not isinstance(item, dict) or not _nonempty(item.get("title")):
+            raise ValueError("each record needs a path and a nonempty title")
+        key = (_plan_file(repo, item.get("path")), item["title"])
+        if key in expected:
+            raise ValueError(f"duplicate record {key}")
+        files = item.get("files")
+        if (
+            set(item) == {"path", "title", "files"}
+            and isinstance(files, list)
+            and files
+        ):
+            expected[key] = {_plan_file(repo, name) for name in files}
+            governed.update(expected[key])
+        elif set(item) == {"path", "title", "reason"} and _nonempty(item["reason"]):
+            expected[key] = set()
+            reasons[key] = [" ".join(item["reason"].split())]
+        else:
+            raise ValueError(
+                f"{key}: supply either nonempty files or a nonempty reason"
+            )
+    controls = [_plan_file(repo, name) for name in controls]
+    if governed and (not controls or governed.intersection(controls)):
+        raise ValueError(
+            "controls must include at least one file and exclude all governed files"
+        )
+    return expected, reasons, controls
+
+
+def verify_anchors(repo: Path, plan: dict) -> dict:
+    """Check each selected ADR independently, including other ADRs' files as negatives."""
+    errors: list[str] = []
+    result = {"errors": errors, "changed_hits": [], "simulated": [], "controls": []}
+    try:
+        expected, reasons, controls = _read_plan(repo, plan)
+    except ValueError as exc:
+        errors.append(f"invalid plan: {exc}")
+        return result
+    result["controls"] = controls
+    policy, _ = _repo_policy(repo)
+    records = _adr_records(repo, policy, verify=True)
+    for finding in findings_for(policy, [], []):
+        errors.append("E7: " + ", ".join(finding["problems"]))
+    selected = []
+    for (path, title), files in expected.items():
+        label = f"{path} ({title})"
+        matches = [r for r in records if (r["path"], r["title"]) == (path, title)]
+        if len(matches) != 1:
+            errors.append(
+                f"{label}: expected exactly one declared ADR, found {len(matches)}"
+            )
+            continue
+        record: dict = matches[0]
+        _check_record(repo, record)
+        if record["reasons"] != reasons.get((path, title), []):
+            errors.append(
+                f"{label}: No governed file field does not match the plan reason"
+            )
+        if not record["active"]:
+            status = (record["status"] or "").strip()
+            accepted = re.sub(
+                r"^(proposed|vorgeschlagen)\b", "Accepted", status, flags=re.IGNORECASE
+            )
+            if (
+                accepted == status
+                or not _binding_adr(record, accepted)
+                or re.search(rf"\b(?:{_BINDING_NAMES})\b", status, re.IGNORECASE)
+            ):
+                errors.append(
+                    f"{label}: invalid or inactive status {status!r}, check for conflicting fields or invalid frontmatter"
+                )
+                continue
+            result["simulated"].append({"path": path, "title": title})
+            record = {**record, "active": True}
+        selected.append(record)
+        if record["missing"]:
+            errors.append(f"{label}: E8 missing anchors {record['missing']}")
+        if not files and record["touches"]:
+            errors.append(f"{label}: exception conflicts with Touches")
+        for touch in record["touches"]:
+            if _anchor_path(touch) not in files or touch not in record["literal"]:
+                errors.append(
+                    f"{label}: unexpected Touches {touch!r}, use exact planned files"
+                )
+
+    probes = sorted(set(controls).union(*expected.values()))
+    hits = changed_hits(selected, probes)
+    result["changed_hits"] = hits
+    for record in selected:
+        path, title = record["path"], record["title"]
+        actual = {
+            h["file"]
+            for h in hits
+            if any((r["path"], r["title"]) == (path, title) for r in h["records"])
+        }
+        files = expected[path, title]
+        for name in sorted(files ^ actual):
+            problem = "missing" if name in files else "unexpected"
+            errors.append(f"{path} ({title}): {problem} E1 hit for {name}")
+    return result
 
 
 def _text(report: dict) -> str:
@@ -1101,6 +1279,13 @@ def _read_changed_list(source: str) -> str:
     return Path(source).read_text(encoding="utf-8")  # NOSONAR
 
 
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate key in verification plan")
+    return data
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Read the decision-record declaration and anchors of a repository."
@@ -1118,6 +1303,11 @@ def main(argv: list[str] | None = None) -> int:
         "--changed-files-from",
         help="file with one changed path per line, or - for stdin",
     )
+    ap.add_argument(
+        "--verify-anchors",
+        metavar="PLAN",
+        help="verify selected ADRs against a UTF-8 JSON plan",
+    )
     ap.add_argument("--output-format", choices=("json", "text"), default="json")
     args = ap.parse_args(argv)
     repo = Path(args.repo).resolve()
@@ -1127,6 +1317,21 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.verify_anchors is not None:
+        if args.changed_file or args.changed_files_from is not None:
+            ap.error("--verify-anchors cannot be combined with changed paths")
+        try:
+            plan = json.loads(
+                _read_changed_list(args.verify_anchors), object_pairs_hook=_unique_keys
+            )
+            verification = verify_anchors(repo, plan)
+        except (OSError, ValueError) as exc:
+            ap.error(f"cannot verify anchors: {exc}")
+        if args.output_format == "json":
+            print(json.dumps(verification, indent=2))
+        else:
+            print("\n".join(verification["errors"]) or "ADR anchor verification passed")
+        return int(bool(verification["errors"]))
     changed = list(args.changed_file)
     if args.changed_files_from:
         try:

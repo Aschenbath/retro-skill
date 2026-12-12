@@ -10,6 +10,7 @@ records its working directory and arguments, so nothing leaves the temp dir.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
@@ -89,6 +90,7 @@ class MaterializePrTest(unittest.TestCase):
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "GH_LOG": str(self.gh_log),
         }
+        self.env.pop("MATERIALIZE_PR_ADR_PLAN", None)
         # Remote with one commit on main.
         self.remote = self.tmp / "remote.git"
         subprocess.run(
@@ -229,6 +231,105 @@ class MaterializePrTest(unittest.TestCase):
             "-C", str(self.remote), "show", "--name-only", "--format=", "feat/y"
         ).split()
         self.assertEqual(files, ["a.txt"])
+
+    def _adr_worktree(self):
+        self.env.update(fake_uv.install(self.bin))
+        started = self._run("start", str(self._bare_project()), "feat/adr")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        wt = Path(started.stdout.strip())
+        (self.tmp / "body.md").write_text(BODY, encoding="utf-8")
+        (wt / "AGENTS.md").write_text("ADRs: yes — `docs/`\n", encoding="utf-8")
+        (wt / "docs").mkdir()
+        (wt / "docs/AGENTS.md").touch()
+        (wt / "src").mkdir()
+        (wt / "src/x.py").touch()
+        (wt / "docs/ADR-1.md").write_text(
+            "# ADR 1\n\nStatus: Proposed\n\nTouches: `src/x.py`\n", encoding="utf-8"
+        )
+        plan = self.tmp / "private plan.json"
+        record = {"path": "docs/ADR-1.md", "title": "ADR 1", "files": ["src/x.py"]}
+        plan.write_text(
+            json.dumps({"records": [record], "controls": ["README.md"]}),
+            encoding="utf-8",
+        )
+        self.env["MATERIALIZE_PR_ADR_PLAN"] = str(plan)
+        return wt
+
+    def test_finish_checks_committed_anchors_before_opening_the_pr(self):
+        wt = self._adr_worktree()
+        self.env["TMPDIR"] = "."
+        hook = self.tmp / "project/.bare/hooks/pre-commit"
+        hook.write_text('#!/bin/sh\ntest -z "${MATERIALIZE_PR_ADR_PLAN+set}"\n')
+        hook.chmod(0o755)
+        result = self._run(
+            "finish", str(wt), "adr", "body.md", "AGENTS.md", "docs", "src/x.py"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ADR anchor verification passed", result.stderr)
+        self.assertTrue(
+            result.stdout.endswith("https://github.com/example/demo/pull/1\n")
+        )
+        self.assertNotIn("private plan", self.gh_log.read_text())
+        self.assertEqual(fake_uv.unsafe(self.bin), [])
+        args = fake_uv.calls(self.bin)[-1][1]
+        self.assertFalse(Path(args[args.index("--verify-anchors") + 1]).parent.exists())
+
+    def test_untracked_anchor_and_staged_policy_do_not_allow_a_push(self):
+        wt = self._adr_worktree()
+        git("-C", str(wt), "add", "docs/AGENTS.md")
+        result = self._run(
+            "finish", str(wt), "adr", "body.md", "AGENTS.md", "docs/ADR-1.md"
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("src/x.py", result.stderr)
+        self.assertIn("commit left local", result.stderr)
+        self.assertEqual(
+            git("-C", str(wt), "diff", "--cached", "--name-only"), "docs/AGENTS.md"
+        )
+        self.assertEqual(
+            git("-C", str(self.remote), "branch", "--list", "feat/adr"), ""
+        )
+        self.assertFalse(self.gh_log.exists())
+
+    def test_commit_hook_can_invalidate_an_otherwise_valid_record(self):
+        wt = self._adr_worktree()
+        hook = self.tmp / "project/.bare/hooks/pre-commit"
+        hook.write_text(
+            "#!/bin/sh\nprintf '# ADR 1\\n\\nStatus: Proposed\\n' > docs/ADR-1.md\n"
+            "git add docs/ADR-1.md\n",
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
+        result = self._run(
+            "finish", str(wt), "adr", "body.md", "AGENTS.md", "docs", "src/x.py"
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("missing E1 hit", result.stderr)
+        self.assertEqual(
+            git("-C", str(self.remote), "branch", "--list", "feat/adr"), ""
+        )
+        self.assertFalse(self.gh_log.exists())
+
+    def test_plan_inside_the_worktree_is_refused_before_staging(self):
+        wt = self._adr_worktree()
+        self.env["MATERIALIZE_PR_ADR_PLAN"] = str(wt / "README.md")
+        result = self._run("finish", str(wt), "adr", "body.md", "AGENTS.md")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("outside the worktree", result.stderr)
+        self.assertEqual(git("-C", str(wt), "diff", "--cached", "--name-only"), "")
+        self.assertFalse(self.gh_log.exists())
+
+    def test_temporary_plan_cannot_be_staged_with_the_named_directory(self):
+        wt = self._adr_worktree()
+        self.env["TMPDIR"] = str(wt / "docs")
+        result = self._run(
+            "finish", str(wt), "adr", "body.md", "AGENTS.md", "docs", "src/x.py"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TMPDIR outside the worktree", result.stderr)
+        self.assertEqual(list((wt / "docs").glob("retro-adr.*")), [])
+        self.assertEqual(git("-C", str(wt), "diff", "--cached", "--name-only"), "")
+        self.assertFalse(self.gh_log.exists())
 
     def test_finish_accepts_a_body_with_crlf_line_ends(self):
         """A body written on Windows: its blank line reads as `\\r` to awk."""

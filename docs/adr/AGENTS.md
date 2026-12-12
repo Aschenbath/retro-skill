@@ -24,7 +24,7 @@ fields below, then the sections:
 
 **Status:** Proposed | Accepted | Superseded by ADR-NNN
 **Date:** YYYY-MM-DD
-**Touches:** `path/one`, `dir/`
+**Touches:** `path/one`, `dir/two`
 
 ## Context
 ## Decision
@@ -32,9 +32,12 @@ fields below, then the sections:
 ## Consequences
 ```
 
-- `**Touches:**` names the files, directories or globs the decision governs.
-  `check-decision-records.py` reports a named path that is gone (E8) and a
-  change below one (E1).
+- For new or adopted records, derive exact files from the implementation,
+  callers and executable guidance before editing. Write `**Touches:**`
+  and [verify the mapping](../../skills/retro/references/patch-workflow.md#verify-adr-anchors).
+  For an organizational decision with no governed file, substitute
+  `**No governed file:** <reason>` on one line with the plan's reason.
+  Existing directories and globs still work for E1 and E8.
 - `## Ruled out` names the options that were rejected and why.
 
 ## Reviewing and merging a decision

@@ -35,7 +35,10 @@
 #       appended to the PR body under "## Pre-commit hooks". A pre-commit
 #       git hook installed in the clone still runs at the commit (never
 #       --no-verify), and its failure stops the script before the push. Then commits ONLY the named files (other staged changes stay
-#       out of the commit), signed (-S --signoff, message = title), pushes
+#       out of the commit), signed (-S --signoff, message = title). With
+#       MATERIALIZE_PR_ADR_PLAN (absolute JSON path outside the worktree),
+#       checks the committed ADR anchors before pushing. A failed check
+#       leaves the commit local for correction. On success, pushes
 #       -u, opens the PR for that branch (--head) with --body-file as a
 #       draft (--draft), prints the PR URL.
 #
@@ -74,6 +77,8 @@ start)
     ;;
 finish)
     wt="${1:?worktree-dir}"; title="${2:?title}"; body="${3:?body-file}"; shift 3
+    # Keep the independent plan path out of target hooks and gh.
+    export -n MATERIALIZE_PR_ADR_PLAN
     [[ $# -ge 1 ]] || die "name at least one file to stage (never -A)"
     [[ -f "$body" ]] || die "body file not found: $body"
     # A maintainer of the target repo cannot tell what `/retro` is; the PR
@@ -90,6 +95,24 @@ finish)
     # git write, so a refusal leaves the worktree untouched.
     # A system interpreter, as in `start`; --python stands before the script.
     py=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "$(dirname "$0")" ">=3.11")
+    if [[ ${MATERIALIZE_PR_ADR_PLAN+x} ]]; then
+        temp_root=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
+        snapshot=$(mktemp -d "$temp_root/retro-adr.XXXXXXXX")
+        trap 'rm -rf -- "$snapshot"' EXIT
+        # Freeze expectations before any fixer runs, outside the checked tree.
+        worktree_root=$(git -C "$wt" rev-parse --show-toplevel)
+        "$py" -I -c '
+from pathlib import Path
+import shutil, sys
+plan, root, target = map(Path, sys.argv[1:])
+root = root.resolve()
+if target.resolve().is_relative_to(root):
+    sys.exit("materialize-pr: set TMPDIR outside the worktree")
+if not plan.is_absolute() or not plan.is_file() or plan.resolve().is_relative_to(root):
+    sys.exit("materialize-pr: expected an absolute ADR plan file outside the worktree")
+shutil.copyfile(plan, target)
+' "$MATERIALIZE_PR_ADR_PLAN" "$worktree_root" "$snapshot/plan.json"
+    fi
     env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$py" "$(dirname "$0")/check-eval-samples.py" --repo "$wt" -- "$@" \
         || die "eval(s) added or tightened without samples - see above"
     git -C "$wt" add -- "$@"
@@ -145,6 +168,20 @@ finish)
     # The pathspec limits the commit to the named files: anything else that
     # was already staged in the worktree stays out of it.
     git -C "$wt" commit -S --signoff -m "$title" -- "$@"
+    if [[ ${MATERIALIZE_PR_ADR_PLAN+x} ]]; then
+        # A separate index excludes unrelated staged and untracked files.
+        revision=$(git -C "$wt" rev-parse HEAD)
+        (
+            export GIT_INDEX_FILE="$snapshot/index"
+            git -C "$wt" read-tree "$revision"
+            git -C "$wt" checkout-index --all --prefix="$snapshot/tree/"
+        )
+        env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$py" "$(dirname "$0")/check-decision-records.py" \
+            --repo "$snapshot/tree" --verify-anchors "$snapshot/plan.json" --output-format text >&2 \
+            || die "ADR anchor verification failed for $revision; commit left local"
+        [[ $(git -C "$wt" rev-parse "refs/heads/$branch") == "$revision" ]] \
+            || die "branch changed during ADR verification"
+    fi
     git -C "$wt" push -u origin "$branch"
     # From the worktree, and with --head: gh otherwise takes the head branch
     # and its gh-merge-base (the PR's base) from the caller's checkout.
