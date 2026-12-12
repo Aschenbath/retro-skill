@@ -31,7 +31,7 @@ learning contract without a history search.
    groups separately before computing any C4 rates. Retain old identifiers when
    consolidating references to the same attempt.
 
-Before repeating a study, run `uv run ${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py --repo <repo>`
+Before repeating a study, run `PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py --repo <repo>`
 or reuse its output. Check `records` even when there are no findings. Open
 the relevant `path` at `line` and cite the decision's status, result and
 limits. Check the original evidence and each alternative's conditions for

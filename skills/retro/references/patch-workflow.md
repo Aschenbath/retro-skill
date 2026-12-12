@@ -77,7 +77,7 @@ directory. Run the helper in a fresh private temporary directory (`tmp`).
 It writes the fetched commit to `./tree` and refuses an existing output.
 
 ```bash
-(cd -- "$tmp" && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/snapshot-commit.py" "$repo" "$sha")
+(cd -- "$tmp" && PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/snapshot-commit.py" "$repo" "$sha")
 ```
 
 On success, repeat the direct check above with `--repo "$tmp/tree"` and the same plan.
@@ -106,8 +106,8 @@ Repeat the pre-merge check on the fetched PR head.
   set -eu
   cd -- "$tmp"
   ref="refs/heads/$branch"
-  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/snapshot-commit.py" "$repo" "$sha"
-  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py" --repo "$tmp/tree" --verify-anchors "$plan"
+  PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/snapshot-commit.py" "$repo" "$sha" || exit
+  PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py" --repo "$tmp/tree" --verify-anchors "$plan" || exit
   cd -- "$repo"
   test "$(git rev-parse "$ref")" = "$sha"
   git push origin "$sha:$ref"
