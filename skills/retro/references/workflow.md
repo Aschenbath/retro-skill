@@ -568,7 +568,8 @@ deviation line, like any other skipped phase.
 `--since-command retro` blanks every event before the last `/retro`
 invocation and keeps the turn numbers. An invocation counts only at the start
 of a user message: Claude Code's expansion (plugin namespaces such as
-`/retro:retro` included) or the typed `/retro` a Codex transcript carries; a
+`/retro:retro` included), the typed `/retro` a Codex transcript carries, or
+`$retro` in OpenCode/OpenChamber; a
 message that quotes or mentions the command does not move the start. Exit 2
 means no list to read — no `/retro` ran, the name was refused, or the
 transcript is unsupported (that one prints `"findings": []` with

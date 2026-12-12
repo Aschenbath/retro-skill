@@ -62,7 +62,11 @@ running at the upgrade. The other row types (`synthetic`, `shell`,
 `synthetic` row whose `metadata.openchamberContext.kind` is `chat-quote` is
 the human's reply to a selected fragment of an earlier message (OpenChamber's
 quote reply); opencode did not inject that text, the user typed it, so it is
-rendered as user text. Measured on 2026-11-26: 59 of 98 owner messages of one
+rendered as user text. The structured `openchamberContext.text` is the reply;
+the wrapper's selected text belongs to another message and is not user input.
+The row shape was checked on 2026-12-12 with OpenCode 2.5.1 and OpenChamber
+2.9.1; the test uses synthetic replacements for all private text. Measured on
+2026-11-26: 59 of 98 owner messages of one
 session were stored this way, and dropping them hid the owner's corrections
 from the detector.
 
@@ -570,10 +574,18 @@ def _render_v2(conn: sqlite3.Connection, session_id: str) -> list[str]:
         (session_id,),
     ).fetchall():
         data = json.loads(data)
-        if role == "user":
-            lines.extend(_events("user", _text(data.get("text")), [], timestamp))
-        elif role == "synthetic" and _is_chat_quote(data):
-            lines.extend(_events("user", _text(data.get("text")), [], timestamp))
+        if role == "user" or (role == "synthetic" and _is_chat_quote(data)):
+            text = data.get("text")
+            if role == "synthetic":
+                text = data["metadata"]["openchamberContext"].get("text")
+            lines.extend(
+                _events(
+                    "user",
+                    _text(text if isinstance(text, str) else None),
+                    [],
+                    timestamp,
+                )
+            )
         elif role == "assistant":
             directory, _ = _directory_at(conn, session_id, seq, timelines)
             blocks, results = _v2_assistant(data, directory)

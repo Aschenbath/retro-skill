@@ -2575,7 +2575,7 @@ def main() -> int:
         if since_event is None:
             # An empty finding list here would read as "the run was clean".
             print(
-                f"/{args.since_command} was never invoked in {args.transcript_file}",
+                f"/{args.since_command} or ${args.since_command} was never invoked in {args.transcript_file}",
                 file=sys.stderr,
             )
             return 2

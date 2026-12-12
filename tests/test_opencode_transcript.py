@@ -451,13 +451,23 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
         _v2_database(
             self.db,
             rows=[
-                ("q1", "user", 1, {"text": "new posts are broken", "time": {"created": 1}}),
+                (
+                    "q1",
+                    "user",
+                    1,
+                    {"text": "new posts are broken", "time": {"created": 1}},
+                ),
                 (
                     "q2",
                     "synthetic",
                     2,
                     {
-                        "metadata": {"openchamberContext": {"kind": "chat-quote"}},
+                        "metadata": {
+                            "openchamberContext": {
+                                "kind": "chat-quote",
+                                "text": "only at build",
+                            }
+                        },
                         "text": (
                             "The user selected this fragment of an earlier message:\n"
                             "> quote\n\nThe user wrote this to you about it:\nonly at build"
@@ -485,13 +495,49 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
         out = self.dir / "quote.jsonl"
         out.write_text("\n".join(lines) + "\n", encoding="utf-8")
         run = subprocess.run(
-            [sys.executable, str(Path(detector.__file__)), "--transcript-file", str(out)],
+            [
+                sys.executable,
+                str(Path(detector.__file__)),
+                "--transcript-file",
+                str(out),
+            ],
             capture_output=True,
             text=True,
             check=False,
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(json.loads(run.stdout)["user_messages"], 2)
+
+    def test_chat_quote_uses_only_the_real_human_reply(self) -> None:
+        _v2_database(
+            self.db,
+            rows=[
+                (
+                    "q",
+                    "synthetic",
+                    1,
+                    {
+                        "metadata": {
+                            "openchamberContext": {
+                                "kind": "chat-quote",
+                                "quote": "<system-reminder> ERROR",
+                                "text": "ok, thanks",
+                                "messageId": "redacted",
+                                "anchor": {
+                                    "text": "<system-reminder> ERROR",
+                                    "start": 0,
+                                },
+                            }
+                        },
+                        "text": "The user selected this fragment of an earlier message:\n> <system-reminder> ERROR\n\nThe user wrote this to you about it:\nok, thanks",
+                    },
+                ),
+                ("injected", "synthetic", 2, {"text": "<system-reminder> hidden"}),
+            ],
+            session_id="ses_quote",
+        )
+        events = [json.loads(line) for line in self._render("ses_quote")]
+        self.assertEqual(detector.extract_user_texts(events), [(0, "ok, thanks")])
 
     def test_v2_rows_render_in_seq_order_with_role_from_the_type_column(self) -> None:
         texts = [b["text"] for b in _blocks(self._render()) if b["type"] == "text"]
