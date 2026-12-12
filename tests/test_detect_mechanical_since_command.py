@@ -212,6 +212,7 @@ class SinceCommand(unittest.TestCase):
             with self.subTest(text=text):
                 events = [_user(text)] + _call("w1", "make", "ok", False)
                 self.assertEqual(_run(events, "--since-command", "retro").returncode, 2)
+
     def test_codex_skill_link_starts_the_last_run(self):
         for text in (
             r"[$retro:retro](C:\Users\Example User (Work)\.codex\skills\retro\SKILL.md) done",
