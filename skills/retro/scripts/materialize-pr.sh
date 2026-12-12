@@ -185,7 +185,9 @@ shutil.copyfile(plan, target)
         # A writer can still advance the branch before push resolves its source.
         # A raw object ID has no local branch for push -u to configure.
         git -C "$wt" push origin "$revision:$ref"
-        git -C "$wt" branch --set-upstream-to="refs/remotes/origin/$branch" -- "$branch" >&2
+        # A single-branch clone may fetch only main, with no tracking ref here.
+        git -C "$wt" config --local --replace-all "branch.$branch.remote" origin
+        git -C "$wt" config --local --replace-all "branch.$branch.merge" "$ref"
         [[ $(git -C "$wt" rev-parse "$ref") == "$revision" ]] \
             || die "local branch changed during push; draft not opened"
         remote_head=$(git -C "$wt" ls-remote --refs origin "$ref")

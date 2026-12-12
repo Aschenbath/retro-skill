@@ -31,6 +31,7 @@ PROVENANCE = (
     "(https://github.com/lufox-digital/retro-skill) `/retro` run\n"
 )
 BODY = "## Summary\n\nx\n\n## Came from\n\n" + PROVENANCE
+MAIN_ONLY = "+refs/heads/main:refs/remotes/origin/main"
 
 FAKE_GPG = """\
 #!/bin/sh
@@ -280,6 +281,28 @@ class MaterializePrTest(unittest.TestCase):
         args = fake_uv.calls(self.bin)[-1][1]
         self.assertFalse(Path(args[args.index("--verify-anchors") + 1]).parent.exists())
 
+    def _assert_narrow_tracking(self, wt):
+        for key, value in (
+            ("remote.origin.fetch", MAIN_ONLY),
+            ("branch.feat/adr.remote", "origin"),
+            ("branch.feat/adr.merge", "refs/heads/feat/adr"),
+        ):
+            self.assertEqual(git("-C", str(wt), "config", "--get-all", key), value)
+
+    def test_verified_push_opens_a_draft_with_a_single_branch_fetch(self):
+        wt = self._adr_worktree()
+        git("-C", str(wt), "config", "remote.origin.fetch", MAIN_ONLY)
+        result = self._run(
+            "finish", str(wt), "adr", "body.md", "AGENTS.md", "docs", "src/x.py"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            git("-C", str(self.remote), "rev-parse", "refs/heads/feat/adr"),
+            git("-C", str(wt), "rev-parse", "HEAD"),
+        )
+        self._assert_narrow_tracking(wt)
+        self.assertIn("arg=--draft", self.gh_log.read_text())
+
     def test_push_cannot_send_a_child_created_after_the_last_branch_check(self):
         wt = self._adr_worktree()
         # Advance HEAD immediately before the real Git process resolves its refspec.
@@ -318,6 +341,7 @@ class MaterializePrTest(unittest.TestCase):
 
     def test_documented_recovery_rechecks_retained_commit_after_plan_fix(self):
         wt = self._adr_worktree()
+        git("-C", str(wt), "config", "remote.origin.fetch", MAIN_ONLY)
         plan = Path(self.env["MATERIALIZE_PR_ADR_PLAN"])
         valid = plan.read_bytes()
         plan.write_bytes(b"{")
@@ -363,6 +387,7 @@ class MaterializePrTest(unittest.TestCase):
         plan.write_bytes(valid)
         recovered = retry()
         self.assertEqual(recovered.returncode, 0, recovered.stderr)
+        self._assert_narrow_tracking(wt)
         self.assertEqual(
             git("-C", str(self.remote), "rev-parse", "refs/heads/feat/adr"), revision
         )

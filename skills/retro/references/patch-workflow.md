@@ -111,7 +111,8 @@ Repeat the pre-merge check on the fetched PR head.
   cd -- "$repo"
   test "$(git rev-parse "$ref")" = "$sha"
   git push origin "$sha:$ref"
-  git branch --set-upstream-to="refs/remotes/origin/$branch" -- "$branch"
+  git config --local --replace-all "branch.$branch.remote" origin
+  git config --local --replace-all "branch.$branch.merge" "$ref"
   test "$(git rev-parse "$ref")" = "$sha"
   test "$(git ls-remote --refs origin "$ref")" = "$sha"$'\t'"$ref"
   gh pr create --draft --head "$branch" --repo "$slug" --title "$title" --body-file "$body"
