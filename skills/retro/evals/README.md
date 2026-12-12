@@ -236,6 +236,10 @@ whose conditions changed.
 [Decision record adoption](decision-record-adoption.md) tests which status
 edits belong in a PR that adopts only some of the choices under review.
 
+[Decision record anchors](decision-record-anchors.md) tests whether a
+read-only draft covers unchanged callers, a file move, a proposal and an
+organizational exception, with an independent plan for verification.
+
 Two described cases cover the Sweep's fast exit (ADR-004): a short session
 with no finding that stops after Phase 1b
 ([sweep-fast-exit-short-clean-session](sweep-fast-exit-short-clean-session.md))
