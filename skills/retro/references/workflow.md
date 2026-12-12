@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
-<!-- SPDX-FileCopyrightText: Netresearch DTT GmbH -->
+<!-- SPDX-FileCopyrightText: Lufox Digital GmbH -->
 
 # Workflow
 
@@ -37,7 +37,9 @@ accumulated. The sweep captures **both** classes: friction *and* reusable
 learnings (hard-won techniques, proactive improvements, code-review lessons;
 Schicht B, B16–B21). A session that went smoothly is not exempt — it still owes
 its learnings, and a chain of fixes that stayed green can still hold a missed
-situational check (B22).
+situational check (B22), a procedure too heavy for the work (B23) or a brief
+that lacked what the caller knew (B24). The fast exit below is the one bounded
+exception.
 
 ```
 Input: entire current session transcript
@@ -46,6 +48,35 @@ Output: ≤10 actionable proposals grouped by destination
 Use case: explicit end-of-session retrospective
 Token cost: highest (full transcript pass)
 ```
+
+**Fast exit (ADR-004).** After Phase 1b, the Sweep stops when all of these
+hold, read from both scripts' `--output-format json`:
+
+- `detect-mechanical.py` exited 0 with `coverage.status` `supported` and
+  `findings_total` 0;
+- `collect-review-findings.py`, run without `--scan-since`, exited 0 with
+  `complete: true`, empty `findings`, empty `unresolved_forge_commands` and
+  exactly one entry in `transcripts` (no subagent transcript);
+- `user_messages` is at most 3 and `tool_uses` at most 10;
+- the transcript is a Claude Code transcript, located and confirmed by its
+  token; never a Codex or opencode rollout, whose adapters hide subagent work
+  and incomplete coverage from these fields.
+
+The counts and findings are those of the whole transcript, also on a repeat
+`/retro` in one session; that only makes the exit rarer. `tool_uses` includes
+the calls this run made to locate and confirm the transcript, and a retro
+started by a natural-language trigger adds its user message and Skill call.
+The report is then the line `Fast exit: <transcript path>; <each condition
+with its measured value>`, one deviation line for the skipped Phases 2–9,
+`B21: none (fast exit)`, and the Phase 11 line; Phase 11 still runs. Such a
+report is a reasoned no-op for Done gate 3. When a condition fails, one line
+names it (`No fast exit: <condition> — <measured value>`) and the Sweep
+continues. The fast exit skips the B16–B21 learning scan only because a
+session this short rarely holds one; a convention the user stated in one
+message, or a technique found without a failed call, is the residual risk.
+`/retro --full` runs the full Sweep over the whole session. The fast exit
+never applies in Spotlight, Outcome, Audit, Promote or Done mode, nor in a
+Sweep that Done chains for its retro gate.
 
 ### Spotlight — `/retro "<problem>"`
 
@@ -116,20 +147,36 @@ Use case: quarterly or monthly system health check
 Different output class from per-session retro. Destinations typically include ADR creation/update (via project-rule).
 
 With `--scope project` or `--scope repo`, run the cross-session pre-pass
-first: `scripts/scan-cross-session.py --recurring-failures` (C1) and
+first: `PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/scan-cross-session.py" --recurring-failures` (C1) and
 `--follow-up-sessions` (C5), each with `--project=<slug>` to narrow it. Both
 read every transcript in the window, which is why they belong here and not in
 the per-session sweep. Read the sessions a hit names before calling it a
 finding.
 
+For the rules of one always-loaded instruction file, or of a skill's
+`SKILL.md` or one reference file, run
+`PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/scan-cross-session.py" --rule-tally <file>` (C7) over a window of at
+least `--min-sessions` scanned sessions; add `--project=<slug>` for a
+repository's `AGENTS.md`. Prose outside list items is not tallied. The output
+lists every rule, so write it to a temporary file, query it in the same
+session and delete it afterwards. Read the violation candidates to judge followed or
+violated. The report gives applicable, followed and violated per rule judged,
+names the sessions read, and leaves the other rules unjudged. Before reporting a
+`never_applicable` rule, read its keywords: one that is an example output, a
+notation or holds letter placeholders (`wXhY`, `vX.Y.Z`, `timeout N`) cannot
+occur literally, so ignore it. Report a rule as not measurable when no keyword is
+left. Each other
+`never_applicable` rule is a removal candidate for "Instruction pruning" in
+`classification-heuristic.md`, never a removal.
+
 With `--scope project` or `--scope repo`, also run
-`scripts/check-decision-records.py --repo <repo>` for the declaration (E7) and
-the anchors that are gone (E8). Pipe the paths changed in the audit window into
+`PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py" --repo <repo>` for the declaration (E7) and
+the anchors that are gone (E8). Pass the paths changed in the audit window to
 it to list the records those changes crossed (E1 candidates):
-`git -C <repo> log --since=<date> --name-only --format= | uv run ${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py --repo <repo> --changed-files-from -`.
+`PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py --repo <repo> --changed-files-from <(git -C <repo> log --since=<date> --name-only --format=)`.
 
 With `--scope skill`, run the mechanical drift pre-pass first:
-`scripts/check-upstream-sources.py --skill-dir <repo>` probes every
+`PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/check-upstream-sources.py" --skill-dir <repo>` probes every
 `[upstream]`-labelled link and every checkpoint `source:` URL (dead links →
 B14 candidates; a failed probe is transport, never "gone") and flags
 checkpoint `verified:` dates older than the max age for an LLM re-read. Only
@@ -238,7 +285,7 @@ if [ -z "$TF" ]; then
   done
 fi
 [ -n "$TF" ] || { echo "transcripts exist but none contain the token — pick another phrase"; exit 1; }
-uv run "${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py" \
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py" \
   --transcript-file "$TF" --output-format json
 ```
 
@@ -247,7 +294,10 @@ The detector reports `coverage.status` as `supported`, `empty`, or `unsupported`
 `findings_total` to `null`: no analysis ran, so this is not a clean assessment.
 Native Codex `response_item` envelopes need a transcript adapter before the
 pre-pass. `supported` recognizes the message envelope; it does not promise that
-all content blocks or pending tool results were measured. The loader still
+all content blocks or pending tool results were measured. A call made from a
+Code Mode script (the REPL tool) is read from `toolUseResult`, for shell commands
+and for tools that store a string there; its output never counts as A3. Results
+of other nested tools, such as Read and WebSearch, stay empty. The loader still
 ignores malformed and non-object JSON lines; `empty` means no object records
 were loaded, not that the original file contained no bytes.
 
@@ -317,14 +367,14 @@ rollout, whose user messages repeat the main session's:
 TOKEN='an exact phrase the user typed'
 TF=""
 for f in $(find ~/.codex/sessions -name 'rollout-*.jsonl' -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2); do
-  if uv run "${CLAUDE_SKILL_DIR}/scripts/codex-transcript.py" --transcript-file "$f" --match "$TOKEN" > /tmp/retro-codex-session.jsonl 2>/dev/null; then
+  if PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/codex-transcript.py" --transcript-file "$f" --match "$TOKEN" > /tmp/retro-codex-session.jsonl 2>/dev/null; then
     TF=/tmp/retro-codex-session.jsonl
     break
   fi
 done
 [ -n "$TF" ] || echo "no Codex rollout carries the token as a human message"
-uv run "${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py" --transcript-file "$TF" --output-format json
-uv run "${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py" --transcript-file "$TF" --output-format json
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py" --transcript-file "$TF" --output-format json
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py" --transcript-file "$TF" --output-format json
 ```
 
 On Windows, with PowerShell 7:
@@ -335,15 +385,21 @@ $transcript = 'C:\Users\you\.codex\sessions\YYYY\MM\DD\rollout-....jsonl'
 $token = 'an exact phrase the user typed'
 $normalized = Join-Path $env:TEMP 'retro-codex-session.jsonl'
 $env:PYTHONUTF8 = '1'
-uv run "$skillDir\scripts\codex-transcript.py" --transcript-file $transcript --match $token |
+Remove-Item Env:VIRTUAL_ENV, Env:CONDA_PREFIX -ErrorAction Ignore
+$py = uv python find --system --directory $skillDir '>=3.11'
+if ($LASTEXITCODE -ne 0) { throw 'uv found no Python 3.11 or later outside a virtual environment' }
+uv run --python $py "$skillDir\scripts\codex-transcript.py" --transcript-file $transcript --match $token |
   Set-Content -LiteralPath $normalized -Encoding utf8NoBOM
-uv run "$skillDir\scripts\detect-mechanical.py" --transcript-file $normalized --output-format json
-uv run "$skillDir\scripts\collect-review-findings.py" --transcript-file $normalized --output-format json
+uv run --python $py "$skillDir\scripts\detect-mechanical.py" --transcript-file $normalized --output-format json
+uv run --python $py "$skillDir\scripts\collect-review-findings.py" --transcript-file $normalized --output-format json
 ```
 
-The command above uses PowerShell 7's `utf8NoBOM` encoding. `uv run` selects
-the Python 3.11 or later that each script's header declares, where `python` or
-`python3` can resolve to an older interpreter; `PYTHONUTF8=1` turns on
+The command above uses PowerShell 7's `utf8NoBOM` encoding. `uv python find
+--system` selects a Python 3.11 or later outside any virtual environment, as
+each script's header declares, where `python` or `python3` can resolve to an
+older interpreter; removing `VIRTUAL_ENV` and `CONDA_PREFIX` keeps an active
+environment from taking over, and a plain `uv run` in the session's directory
+would execute a `.venv` interpreter it finds there; `PYTHONUTF8=1` turns on
 Python's UTF-8 mode, the same as `-X utf8`, and keeps Chinese and other
 non-ASCII output from failing under a legacy console encoding.
 
@@ -367,10 +423,13 @@ rollout whose tool calls all fail to render is refused with exit 2.
 
 On a repeat `/retro` within one session, filter findings to turns after the
 previous retro — earlier signals were already proposed and must not be
-re-presented.
+re-presented. `detect-mechanical.py --scan-since <time of the previous retro>`
+does that for the pre-pass and keeps the turn numbers of the whole transcript.
+A fast-exit report (§ Sweep) is no previous retro for this filter: it proposed
+nothing, so `/retro --full` after it reads the whole session.
 
-The review collector takes the same window: `--scan-since <time of the
-previous retro>` reads only the transcript events at or after it, so only the
+The review collector takes the same window with the same option: `--scan-since
+<time of the previous retro>` reads only the transcript events at or after it, so only the
 PRs, MRs and issues written since then are read from the forge. Subagent
 transcripts last written before it are not opened, and the output counts what
 was skipped. On a long session this is the difference between minutes and
@@ -381,7 +440,7 @@ window matters. Outcome mode reads a past session whole and does not pass
 `--scan-since`.
 
 ```bash
-uv run "${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py" --transcript-file "$TF" \
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py" --transcript-file "$TF" \
   --scan-since 2026-11-21T23:00:00Z --since 2026-11-21T23:00:00Z --output-format json
 ```
 
@@ -397,12 +456,14 @@ uv run "${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py" --transcript-fil
 3. Consult prior attempts for recurrence, transfer or a previous measure
    (prior-attempts.md); other Schicht C enrichment is optional.
 4. Skill discovery (full catalogue, input to classification)
-4b. Project-harness inspection (for project-rule / harness-artefact)
+4b. Project-harness inspection (for project-rule / harness-artefact; states the
+    size of the steering files with steering-size.py)
 4c. Documentation lookup (B21 candidates: inventory, repo docs, runbooks, wiki,
     tickets; states what it searched)
 5. Classification → 7 destinations (authority first)
 6. Eval consultation (when present)
-7. Proposal generation (prose Why + How-to-apply)
+7. Proposal generation (prose Why + How-to-apply; an edit to a steering file
+   states its size delta)
 8. Authorization (reuse existing mandate; grouped uncovered decisions)
 9. Materialization per destination convention
 10. Report
@@ -424,6 +485,9 @@ Differences between modes:
 | 4-9 | Same | Same (fewer findings) | D-focused | E-focused | Same |
 | 10 (report) | Detailed | Targeted | Outcome-table | Architectural-table | Reminder only |
 
+A Sweep that takes the fast exit (§ Sweep, ADR-004) skips Phases 2–9 with one
+deviation line; the Sweep column holds for every other Sweep.
+
 **Promote** substitutes Phase 1 with `${CLAUDE_SKILL_DIR}/scripts/scan-memory-inventory.py` (a
 filesystem inventory of every slug's `memory/`, not a transcript), skips Phases
 1b/2/2b/3/3b/3c/4b, runs Phases 4 and 4c–11 (4c for notes holding a fact about the team's
@@ -436,7 +500,7 @@ must verify the latter. Keep the active note/index and bridge until then. The
 Phase-10 report gains availability and "Source drained?" columns.
 
 **Done** skips Phases 1–3 (announce it) unless its retro gate finds no Sweep
-for this session; then the Sweep runs in full first. Gate 8 runs Phase 2 for B21
+for this session; then the Sweep runs in full first, without the fast exit. Gate 8 runs Phase 2 for B21
 alone on a report without a B21 statement. Phase 8 checks authority for each
 write Done proposes (a booking, ticket comment, removing anything unpushed), and the
 Phase-10 report is the scope line plus the eight-gate table. See
@@ -461,7 +525,7 @@ Measure comparable tasks and total effort; a missing measurement is unknown.
 ### Evidence for cost and later effects
 
 Read `references/session-metrics.md` when making a material time, cost or
-effectiveness claim. `scripts/collect-session-metrics.py --transcript-file <raw
+effectiveness claim. `PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/collect-session-metrics.py" --transcript-file <raw
 or normalized JSONL>` preserves recorded usage, observed time and available
 configuration provenance. Costs, active time, human waiting, unmeasured stages
 and unsupported counters stay unknown. A timestamp span is not time to an
@@ -470,7 +534,7 @@ are unioned rather than summed. Include human repair and all stages when
 comparing required quality and economic feasibility.
 
 For C4, supply checked later observations via
-`scripts/scan-cross-session.py --learning-observations <observations.json>`.
+`PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/scan-cross-session.py" --learning-observations <observations.json>`.
 The existing Learning-Id links accepted/delivered/loaded state, applicability,
 actual application and the previously stated acceptance outcome. The scanner
 deduplicates opportunity ids and reports unknown states and applicable
@@ -504,8 +568,10 @@ what each one does:
   `noted` nothing is written.
 - A word that the user already gave for this run (also as the argument, for
   example `/retro komplett`) is the answer. Apply it and do not ask. An answer
-  word as the only argument runs the Sweep and is no Spotlight problem: `/retro
-  komplett` is a Sweep answered with `complete`. A mode name is never an
+  word, `--full`, or both in either order as the only arguments run the Sweep
+  and are no Spotlight problem: `/retro komplett` is a Sweep answered with
+  `complete`, `/retro --full komplett` the same without the fast exit. With a
+  problem description or a mode name, `--full` has no effect. A mode name is never an
   answer: `/retro done` selects Done mode and still ends with the question,
   whereas `/retro done komplett` answers it.
 - With no open proposal there is no question. The report says that nothing
@@ -534,7 +600,8 @@ Prefer the prescribed scripts (`find-org-skills.py`, `scan-cross-session.py`)
 over ad-hoc substitutes; reach for an ad-hoc step only when the script genuinely
 cannot serve, and announce it when you do.
 
-Phase 4 is not optional in any mode that runs it, and least of all when the
+Phase 4 is not optional in any mode that runs it (a Sweep that takes the fast
+exit does not), and least of all when the
 owning skill seems obvious: opening the skills you expect by path is a
 substitute for `find-org-skills.py`, not the phase, and needs its deviation
 line. The catalogue is what shows a second owner or a better-fitting skill;
@@ -556,7 +623,7 @@ a test that failed in the target repository — belongs to that target, not here
 **Mechanical input.** Re-run the pre-pass over the retro run only:
 
 ```bash
-uv run "${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py" \
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py" \
   --transcript-file <same transcript> --signals A1,A2 --since-command retro
 ```
 
@@ -568,9 +635,13 @@ deviation line, like any other skipped phase.
 `--since-command retro` blanks every event before the last `/retro`
 invocation and keeps the turn numbers. An invocation counts only at the start
 of a user message: Claude Code's expansion (plugin namespaces such as
-`/retro:retro` included), the typed `/retro` a Codex transcript carries, or
-`$retro` in OpenCode/OpenChamber; a
-message that quotes or mentions the command does not move the start. Exit 2
+`/retro:retro` included), a typed `/retro` or `$retro` in OpenCode/OpenChamber,
+or a Codex skill link such as
+`[$retro:retro](/path/to/SKILL.md)` with an absolute local path. If the next
+event injects a skill, its name and path must match the human link.
+Quoted links and indented code examples do not move the start. The
+agent's own `Skill` call of `retro` or `retro:retro` counts too: a trigger
+phrase starts Done mode that way, without command tags. Exit 2
 means no list to read — no `/retro` ran, the name was refused, or the
 transcript is unsupported (that one prints `"findings": []` with
 `"findings_total": null`). Read an empty list as "none found" only after exit

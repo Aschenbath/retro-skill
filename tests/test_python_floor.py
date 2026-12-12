@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """The Python 3.11 floor is declared where the scripts start, not only in the README.
 
@@ -22,8 +22,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "skills" / "retro" / "scripts"
 FLOOR = ">=3.11"
 
-# Loaded by path from the other scripts, never run as a command.
-LOADED_BY_PATH = {"feedback-contract.py", "mask-secrets.py"}
+# Loaded by path or imported by the other scripts, never run as a command.
+LOADED_BY_PATH = {
+    "feedback-contract.py",
+    "mask-secrets.py",
+    "sibling_loader.py",
+    "transcript-results.py",
+}
 
 # The PEP 723 reference regex.
 BLOCK = re.compile(

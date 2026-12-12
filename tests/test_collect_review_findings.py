@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """Unit tests for collect-review-findings.py and the artefact detection in
 derive-session-scope.py it builds on.
@@ -23,9 +23,12 @@ import tempfile
 import time
 import typing
 import unittest
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
+
+from git_env import clean_git_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "skills" / "retro" / "scripts"
@@ -34,6 +37,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "review-findings"
 
 def _load(name: str, file: str):
     spec = importlib.util.spec_from_file_location(name, SCRIPTS / file)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -52,7 +56,7 @@ def _fixture(name: str) -> dict:
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
-def _transcript(pairs: list[tuple[dict, str]], texts: list[str] = ()) -> Path:
+def _transcript(pairs: list[tuple[dict, str]], texts: Sequence[str] = ()) -> Path:
     """A JSONL transcript: one tool_use + tool_result per (input, result) pair."""
     lines = [{"timestamp": "2026-09-20T09:36:50.553Z", "message": {"content": "start"}}]
     for i, (payload, result) in enumerate(pairs):
@@ -490,6 +494,43 @@ class ReviewFixesArtefactTest(unittest.TestCase):
             },
         )
 
+    def test_glab_api_path_with_a_quoted_project_segment(self):
+        # Copied from session a342f855 (2026-12-10): only the project segment
+        # is quoted, so the path regex saw `projects/'coding-ai%2Fui-agent'/…`
+        # and the call stayed unresolved although it names its MR.
+        cmd = (
+            "glab api --hostname git.lufox.de -X POST "
+            "projects/'coding-ai%2Fui-agent'/merge_requests/4/notes "
+            "-f body='Own review of 88e2459: read the full diff against main.'"
+        )
+        urls, data = self.urls([({"command": cmd}, "")])
+        self.assertEqual(
+            urls,
+            {"https://git.lufox.de/coding-ai/ui-agent/-/merge_requests/4": "acted"},
+        )
+        self.assertEqual(data["unresolved_forge_commands"], [])
+        host = "glab api --hostname 'git.lufox.de' -X POST projects/a%2Fb/issues/3/notes -f body=x"
+        urls, _ = self.urls([({"command": host}, "")])
+        self.assertEqual(urls, {"https://git.lufox.de/a/b/-/issues/3": "acted"})
+        quoted = 'gh api -X POST repos/"o/r"/issues/9/comments -f body=x'
+        urls, data = self.urls([({"command": quoted}, "")])
+        self.assertEqual(urls, {"https://github.com/o/r/issues/9": "acted"})
+        # A path or a --hostname written inside a field value is text, also
+        # when the field comes before the endpoint (CodeRabbit on #318).
+        body = "gh api -X POST -f 'body=see repos/\"x/y\"/issues/99' repos/o/r/issues/9/comments"
+        urls, _ = self.urls([({"command": body}, "")])
+        self.assertEqual(urls, {"https://github.com/o/r/issues/9": "acted"})
+        host = (
+            "glab api -X POST -f 'body=run --hostname \"wrong.example.org\"' "
+            "--hostname git.lufox.de projects/a%2Fb/issues/3/notes"
+        )
+        urls, _ = self.urls([({"command": host}, "")])
+        self.assertEqual(urls, {"https://git.lufox.de/a/b/-/issues/3": "acted"})
+        create = "gh api -X POST -f 'title=see repos/\"x/y\"/issues' repos/o/r/issues"
+        made = '{\n  "html_url": "https://github.com/o/r/issues/12"\n}'
+        urls, _ = self.urls([({"command": create}, made)])
+        self.assertEqual(urls, {"https://github.com/o/r/issues/12": "created"})
+
     def test_jira_key_inside_the_comment_text_is_not_the_ticket(self):
         self.assertEqual(
             dss.command_reference_candidates(
@@ -501,7 +542,9 @@ class ReviewFixesArtefactTest(unittest.TestCase):
 
 
 def _git(*args: str, cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, env=clean_git_env()
+    )
 
 
 def _pr(threads=(), reviews=(), commits_total=None):
@@ -1495,6 +1538,20 @@ class SeventhRoundTest(unittest.TestCase):
         )
         self.assertEqual(data["unresolved_forge_commands"], [])
 
+    def test_a_quoted_number_names_the_artefact(self):
+        # Code Mode's shell helper quotes every value it inserts.
+        for number in ("'280'", '"280"'):
+            with self.subTest(number=number):
+                cmd = f"gh pr ready {number} --repo o/r"
+                urls, data = self.urls([({"command": cmd}, "")])
+                self.assertEqual(urls, {"https://github.com/o/r/pull/280": "acted"})
+                self.assertEqual(data["unresolved_forge_commands"], [])
+        for text in ("'280-fix'", "'280", "'280\""):
+            with self.subTest(text=text):
+                cmd = f"gh pr ready {text} --repo o/r"
+                urls, _ = self.urls([({"command": cmd}, "")])
+                self.assertEqual(urls, {})
+
     def test_an_edit_and_a_create_in_one_call(self):
         cmd = "gh pr edit 92 -R o/r --add-label x; gh pr create -R o/r --fill"
         printed = "https://github.com/o/r/pull/92\nhttps://github.com/o/r/pull/97"
@@ -1652,6 +1709,21 @@ class EighthRoundTest(unittest.TestCase):
         urls, _ = self.urls([({"command": cmd}, printed)])
         self.assertEqual(urls, {"https://github.com/o/r/pull/9": "acted"})
 
+    def test_already_queued_counts_for_the_named_repository(self):
+        printed = "! Pull request a/r#280 is already queued to merge"
+        silent = "gh pr merge {n} -R b/r >/dev/null 2>&1"
+        for n in ("280", "'280'"):
+            with self.subTest(number=n):
+                cmd = f"gh pr merge {n} -R a/r --auto; " + silent.format(n=n)
+                urls, data = self.urls([({"command": cmd}, printed)])
+                self.assertEqual(urls, {})
+                self.assertEqual(len(data["unresolved_forge_commands"]), 1)
+        # Without -R the report is the write's own.
+        for cmd in ("gh pr merge 280 --auto", "gh pr merge 280 -R A/R --auto"):
+            with self.subTest(command=cmd):
+                urls, data = self.urls([({"command": cmd}, printed)])
+                self.assertEqual((urls, data["unresolved_forge_commands"]), ({}, []))
+
     def test_a_create_keeps_its_url_when_a_rest_call_names_it_too(self):
         cmd = (
             "gh pr create -R o/r --fill; gh api repos/o/r/pulls/164/requested_reviewers"
@@ -1712,7 +1784,6 @@ class NinthRoundTest(unittest.TestCase):
             "cat > x.sh <<'EOF'\ngh pr merge 5 -R o/r --merge\nEOF\nchmod +x x.sh && ./x.sh",
             "cat <<'EOF' > /tmp/x.sh\ngh pr merge 5 -R o/r --merge\nEOF\nbash /tmp/x.sh",
             "tee x.sh <<'EOF' >/dev/null\ngh pr merge 5 -R o/r --merge\nEOF\nsh x.sh",
-            "bash -c 'gh api -X PATCH repos/o/r/issues/5 -f state=closed --silent'",
             (
                 "python3 -c 'import subprocess; "
                 'subprocess.run(["gh", "pr", "merge", "5", "-R", "o/r"])\''
@@ -1843,6 +1914,116 @@ class TenthRoundTest(unittest.TestCase):
             )
         )
 
+    def test_a_single_quoted_shell_program_reads_as_its_commands(self):
+        # The shape of a real call (2026-12-02), project renamed: bash expands
+        # nothing in single quotes, so the wrapper adds nothing to the write.
+        note = "bash -c 'cd /home/x && glab mr note 254 --repo g/p -m hi'"
+        out = "https://git.example.org/g/p/-/merge_requests/254#note_1"
+        urls, data = self.urls([({"command": note}, out)])
+        self.assertEqual(
+            urls,
+            {"https://git.example.org/g/p/-/merge_requests/254": "acted"},
+        )
+        self.assertEqual(data["unresolved_forge_commands"], [])
+        for flags in ("-c", "-lc", "-xc"):
+            for shell in ("bash", "sh", "/bin/bash"):
+                cmd = f"{shell} {flags} '{WRITE}'"
+                with self.subTest(cmd=cmd[:12]):
+                    self.assertEqual(
+                        self.urls([({"command": cmd}, "")]),
+                        self.urls([({"command": WRITE}, "")]),
+                    )
+
+    def test_a_folded_heredoc_in_a_shell_program_keeps_the_rule(self):
+        # Review of 9def1d4: the program reads like the same commands given
+        # directly, also after a backslash-newline in a quoted heredoc.
+        program = (
+            'cat <<"EOF" > n.md\nline \\\nmore\nEOF\ngh pr comment 5 -R o/r -F n.md'
+        )
+        for cmd in (f"bash -c '{program}'", program):
+            with self.subTest(cmd=cmd[:8]):
+                urls, data = self.urls([({"command": cmd}, "")])
+                self.assertEqual(
+                    (urls, len(data["unresolved_forge_commands"])), ({}, 1)
+                )
+
+    def test_a_script_given_a_dash_c_string_is_not_its_program(self):
+        # Review of 9def1d4: deploy.sh gets `-c` and the string as arguments;
+        # the string is no program the call runs, so its write is not attributed.
+        urls, _data = self.urls([({"command": f"bash ./deploy.sh -c '{WRITE}'"}, "")])
+        self.assertEqual(urls, {})
+
+    def test_an_option_value_needs_an_option_that_takes_one(self):
+        # Review of 08e0a6b: `-i src` is no shell option with a value.
+        for text in ("grep bash -i src -c x ", "rg sh -t py -c foo "):
+            with self.subTest(text=text):
+                self.assertIsNone(dss.INLINE_PROGRAM_RE.search(text))
+
+    def test_a_shell_program_that_runs_more_stays_unresolved(self):
+        # CodeRabbit on e5e75d7: a quoted nested shell, and a name built by
+        # a command substitution that runs a write of its own.
+        curl = "curl -X POST https://t.example/api/issues -o /dev/null"
+        named = f"$({curl}; printf /bin)/bash -c 'true'"
+        for head in ('"/bin/bash"', '"$SHELL"', "sudo bash", "env bash"):
+            nested = f"bash -c '{head} -c \"{WRITE}\"'"
+            with self.subTest(head=head):
+                _urls, data = self.urls([({"command": nested}, "")])
+                self.assertEqual(len(data["unresolved_forge_commands"]), 1)
+        _urls, data = self.urls([({"command": named}, "")])
+        self.assertEqual(
+            data["unresolved_forge_commands"],
+            ["curl -X POST https://t.example/api/issues"],
+        )
+
+    def test_a_trailing_comment_is_nothing_beside_the_shell(self):
+        cmd = f"bash -c '{WRITE}'  # note"
+        self.assertEqual(
+            self.urls([({"command": cmd}, "")]),
+            self.urls([({"command": WRITE}, "")]),
+        )
+
+    def test_a_run_of_long_options_is_read_in_linear_time(self):
+        # Review of 20ae4cf: an option token with two readings made 22 options
+        # take 0.65 s and every further two quadruple it.
+        started = time.monotonic()
+        self.assertIsNone(dss.INLINE_PROGRAM_RE.search("bash " + "--aa " * 26 + "x"))
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_a_curl_write_as_a_shell_program_is_listed(self):
+        cmd = "bash -c 'curl -X POST https://tracker.example/api/issues -d x'"
+        _urls, data = self.urls([({"command": cmd}, "")])
+        self.assertEqual(
+            data["unresolved_forge_commands"],
+            ["curl -X POST https://tracker.example/api/issues"],
+        )
+
+    def test_a_shell_program_with_anything_beside_it_stays_unresolved(self):
+        self.assert_unresolved(
+            (
+                f"bash -c '{WRITE}' > /tmp/out",
+                f"bash -c '{WRITE}' | tee /tmp/out",
+                f"X=1 bash -c '{WRITE}'",
+                f"bash -c 'true'; bash -c '{WRITE}'",
+                # Review of 9def1d4: `-n` (nothing runs), and arguments after
+                # the program.
+                f"bash -n -c '{WRITE}'",
+                # Review of af68acf: `-e` and `-u` may stop before the write, and a
+                # long option before `-c` hid the program from the older rule too.
+                f"bash -ec 'false; {WRITE}'",
+                f"bash -uc 'echo $NOPE; {WRITE}'",
+                f"bash --login -c '{WRITE}'",
+                f"bash --norc -c '{WRITE}'",
+                f"bash -o pipefail -c '{WRITE}'",
+                # Review of 20ae4cf: option values with `/` or `~`, and a terminator.
+                f"bash --rcfile /tmp/rc -c '{WRITE}'",
+                f"bash --init-file ~/.rc -c '{WRITE}'",
+                f"bash -c '{WRITE}' &",
+                f"bash -c '{WRITE}';",
+                f"bash -o pipefail -O extglob --init-file x -c '{WRITE}'",
+                f"bash -c '{WRITE}' _ 5",
+            )
+        )
+
     def test_list_form_writes_the_verb_check_missed(self):
         head = "python3 - <<'PY'\nimport subprocess\n"
         self.assert_unresolved(
@@ -1862,8 +2043,7 @@ class TenthRoundTest(unittest.TestCase):
     def test_inline_program_flags(self):
         self.assert_unresolved(
             (
-                f"bash -lc '{WRITE}'",
-                f"bash -ec '{WRITE}'",
+                f'bash -c "{WRITE}"',
                 f'node -e \'cp.spawnSync("sh", ["-c", "{WRITE}"])\'',
                 f"perl -e 'system(\"{WRITE}\")'",
             )
@@ -2431,6 +2611,22 @@ class ArtifactTabTest(unittest.TestCase):
         tab = "https://github.com/netresearch/retro-skill/pull/1/files"
         external = {"artefacts": {tab: {}}}
         self.assertEqual(crf.native_urls_supplied(external), [tab])
+
+    def test_a_supplied_value_that_is_no_artifact_url_is_named(self):
+        # feedback-contract canonicalizes every artifact URL and binding; one
+        # that is no URL is the caller's error, reported as such.
+        external = {"artefacts": {"not a url": {}}, "references": {}}
+        unresolved = {"forge": "unresolved", "key": "K", "context": "C"}
+        calls = {
+            "native_urls_supplied": lambda: crf.native_urls_supplied(external),
+            "collect": lambda: crf.collect([], None, external=external),
+            "_resolved": lambda: crf._resolved(
+                dict(unresolved, origin="named"), {("K", "C"): "not a url"}
+            ),
+        }
+        for name, call in calls.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "not a url"):
+                call()
 
 
 class PrListTest(unittest.TestCase):
@@ -3130,6 +3326,7 @@ class SubagentTranscriptTest(unittest.TestCase):
 
     def test_a_pr_a_subagent_created_is_read_and_its_transcript_named(self):
         main, sub = self._session()
+        assert sub is not None
         result = json.loads(self._main(main))
         origins = {a["url"]: a["origin"] for a in result["artefacts"]}
         self.assertEqual(origins, {self.PR: "created"})
@@ -3209,6 +3406,7 @@ class SubagentTranscriptTest(unittest.TestCase):
         # The Workflow tool keeps its agents at
         # subagents/workflows/wf_<id>/agent-<id>.jsonl beside a journal.jsonl.
         main, sub = self._session()
+        assert sub is not None
         run = sub.parent / "workflows" / "wf_1"
         run.mkdir(parents=True)
         (run / "journal.jsonl").write_text(sub.read_text(encoding="utf-8"))
@@ -3219,6 +3417,7 @@ class SubagentTranscriptTest(unittest.TestCase):
 
     def test_a_symlinked_transcript_finds_the_real_subagents(self):
         main, sub = self._session()
+        assert sub is not None
         link = Path(TMP.name) / f"link{next(_COUNTER)}.jsonl"
         link.symlink_to(main)
         result = json.loads(self._main(link))
@@ -3228,6 +3427,7 @@ class SubagentTranscriptTest(unittest.TestCase):
         # CodeRabbit on #185: a symlink to another session's transcript would
         # file that session's writes under this one.
         main, sub = self._session()
+        assert sub is not None
         other = _transcript([({"command": "gh pr edit 3 -R o/r --add-label x"}, "")])
         (sub.parent / "agent-z.jsonl").symlink_to(other)
         result = json.loads(self._main(main))
@@ -3235,6 +3435,7 @@ class SubagentTranscriptTest(unittest.TestCase):
 
     def test_an_uppercase_session_id_has_subagents(self):
         main, sub = self._session()
+        assert sub is not None
         upper = main.with_name(main.name.upper().replace(".JSONL", ".jsonl"))
         main.rename(upper)
         main.with_suffix("").rename(upper.with_suffix(""))

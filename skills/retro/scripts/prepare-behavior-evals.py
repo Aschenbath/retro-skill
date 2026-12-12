@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 #
 # /// script
 # requires-python = ">=3.11"
@@ -28,6 +28,8 @@ from pathlib import Path
 def load_validator():
     source = Path(__file__).with_name("validate-evals.py")
     spec = importlib.util.spec_from_file_location("retro_eval_validator", source)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {source}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """Check the raw critical-question fixtures; this does not run a retro agent."""
 
@@ -47,7 +47,8 @@ class CriticalQuestionFixturesTest(unittest.TestCase):
                     recorded = RAN.search(record["stderr"])
                     if recorded:
                         actual = RAN.search(result.stderr)
-                        self.assertIsNotNone(actual, result.stderr)
+                        if actual is None:
+                            self.fail(result.stderr)
                         self.assertEqual(actual.group(), recorded.group())
 
     def test_downstream_output_drops_what_the_runbook_reads(self):

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
-<!-- SPDX-FileCopyrightText: Netresearch DTT GmbH -->
+<!-- SPDX-FileCopyrightText: Lufox Digital GmbH -->
 
 # Patch Workflow
 
@@ -28,6 +28,96 @@ For team-visible promotion, name what will become visible and to whom. Use
 existing explicit permission when it covers that content and audience;
 otherwise obtain it before posting. Retro neither invents permission nor adds
 a redundant approval round.
+
+## Verify ADR anchors
+
+Apply this to every destination where Retro creates or adopts ADRs.
+For review only, present the proposed fields, evidence and checks within
+the mandate. Leave files untouched and identify any unrun checks.
+
+Before editing records, derive the expected mapping yourself from
+implementation evidence (see **ADR anchors** in [destination-taxonomy.md](destination-taxonomy.md)).
+Save it as private temporary UTF-8 JSON outside the checkout. Never copy
+the finished fields into the plan or ask the user to prepare it. Include
+every affected decision by source path and exact heading, including each
+inline sibling being authored or adopted. For any file-based plan, include
+at least one real file unrelated to all selected decisions as a control.
+Use canonical repository-relative paths for all files, without symlink aliases.
+
+```json
+{
+  "records": [
+    {"path":"docs/design.md","title":"ADR 1","files":["src/retry.py","config/retries.toml"]},
+    {"path":"docs/design.md","title":"ADR 2","reason":"Meeting chairs rotate by verbal agreement only."}
+  ],
+  "controls": ["src/log.py"]
+}
+```
+
+Set `repo` to the target checkout and `plan` to the absolute plan path.
+After writing the records, run this read-only check before delivery.
+
+```bash
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py" --repo "$repo" --verify-anchors "$plan"
+```
+
+Require exit 0 and no `errors`. Check `changed_hits` per record against the
+plan, including shared files. Other records' exclusive files and `controls`
+must miss. Only proposals belong in `simulated`. Their temporary activation
+never changes the source or ordinary audit results. On failure, fix the
+cause and rerun. Change expectations only with new evidence.
+
+For `materialize-pr.sh finish`, pass `MATERIALIZE_PR_ADR_PLAN="$plan"` in
+that command's environment to repeat the check on the committed snapshot
+before push. Keep the plan out of the commit.
+
+Before merge, fetch the PR head and confirm its full commit SHA (`sha`)
+matches the forge. Use absolute paths for the repository (`repo`) and skill
+directory. Run the helper in a fresh private temporary directory (`tmp`).
+It writes the fetched commit to `./tree` and refuses an existing output.
+
+```bash
+(cd -- "$tmp" && PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/snapshot-commit.py" "$repo" "$sha")
+```
+
+On success, repeat the direct check above with `--repo "$tmp/tree"` and the same plan.
+This excludes untracked and ignored extras and avoids checkout filters.
+Remove the temporary directory afterwards. Repeat verification and review
+after any change. Require the verified SHA as the expected head when merging.
+
+Have an independent reviewer trace each choice to the files and check
+omissions, overreach, exceptions and adoption status against the final diff.
+A pass cannot detect an omitted decision or an incomplete plan. Report the
+revision, checks and any outstanding review.
+Verification grants no authority to publish or merge.
+
+### Recover after correcting only the plan
+
+If `finish` retained a signed commit and only the external plan needed
+correction, reuse the full `sha` from its failure message. Leave the commit
+unchanged. Confirm the original branch, title, PR body (including any hook
+report) and destination `slug` (`owner/repo`). With authorization to push and
+open a draft, use absolute paths for a fresh private `tmp` and the body file
+(`body`). Stop on any failure. Remove the temporary directory afterwards.
+Repeat the pre-merge check on the fetched PR head.
+
+```bash
+(
+  set -eu
+  cd -- "$tmp"
+  ref="refs/heads/$branch"
+  PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/snapshot-commit.py" "$repo" "$sha" || exit
+  PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py" --repo "$tmp/tree" --verify-anchors "$plan" || exit
+  cd -- "$repo"
+  test "$(git rev-parse "$ref")" = "$sha"
+  git push origin "$sha:$ref"
+  git config --local --replace-all "branch.$branch.remote" origin
+  git config --local --replace-all "branch.$branch.merge" "$ref"
+  test "$(git rev-parse "$ref")" = "$sha"
+  test "$(git ls-remote --refs origin "$ref")" = "$sha"$'\t'"$ref"
+  gh pr create --draft --head "$branch" --repo "$slug" --title "$title" --body-file "$body"
+)
+```
 
 ## Learning identity and handoff
 
@@ -145,7 +235,7 @@ Examples:
   when superseded (D12).
   - Types: `feat`, `fix`, `docs`, `refactor`, `chore`
 - **DCO sign-off (required).** Commit with `git commit -s` so a `Signed-off-by:`
-  trailer matching the commit author is added. Netresearch skill repos enforce
+  trailer matching the commit author is added. Lufox skill repos enforce
   the DCO check — **without sign-off the PR is BLOCKED even when every other
   check is green** (this is the single most common reason retro-created PRs
   stall). Before pushing, verify:
@@ -202,11 +292,20 @@ diff and check:
   and any script self-tests. A structural gate like the 500-body-line SKILL.md limit
   fails in CI, never in a re-read — and note SKILL.md often sits *at* the cap, so
   put new prose in a reference file, not SKILL.md.
+  `materialize-pr.sh finish` runs the target's pre-commit hooks on the named
+  files, keeps what the fixer hooks change and appends a hook that still fails
+  to the PR body, with credentials masked. A pre-commit hook installed as a
+  git hook in the clone still runs at the commit, and its failure stops the
+  script before the push. It does so by itself only for a `github.com/lufox-digital/*` origin,
+  because the hooks run code the target's config names; for another target
+  set `MATERIALIZE_PR_HOOKS=1` once you trust that repository; the script
+  says when it skipped the hooks. On the
+  hand-written path, run `pre-commit run --files <files>` yourself.
 - **An eval you add or tighten carries `samples`.** A pattern-bearing assertion
   with no `samples.passing` / `samples.failing` is never executed by anything —
   see `eval-integration.md`. Run the check before committing:
   ```bash
-  uv run ${CLAUDE_SKILL_DIR}/scripts/check-eval-samples.py --repo . <path>/evals.json
+  PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_SKILL_DIR}/scripts/check-eval-samples.py --repo . <path>/evals.json
   ```
   It compares each eval against the base revision and reports the ones that are
   new or whose assertions changed without samples. `materialize-pr.sh finish`
@@ -251,7 +350,7 @@ GitHub:
 gh pr create --draft --title "<title>" --body "<body>"
 ```
 
-GitLab (Netresearch internal):
+GitLab (Lufox internal):
 ```bash
 glab mr create --draft --title "<title>" --description "<body>"
 ```
@@ -273,7 +372,7 @@ that action's scope rather than inferring it from permission to edit.
 
 ## Came from
 
-Opened by a [netresearch/retro-skill](https://github.com/netresearch/retro-skill) `/retro` run on <date>, session <session-id>
+Opened by a [lufox-digital/retro-skill](https://github.com/lufox-digital/retro-skill) `/retro` run on <date>, session <session-id>
 Finding: <friction signal id> — <one-line description>
 Learning-Id: <retro-YYYYMMDD-slug>
 
@@ -299,7 +398,7 @@ does not know what `/retro` is; the line names the tool that caused the change
 and links where it is documented. `materialize-pr.sh finish` refuses a body
 file whose first non-empty line under `## Came from` does not start with the
 linked prefix (`Opened by a
-[netresearch/retro-skill](https://github.com/netresearch/retro-skill)`); the
+[lufox-digital/retro-skill](https://github.com/lufox-digital/retro-skill)`); the
 prefix anywhere else, or an issue link to the repo, does not count. It is not
 the AI-disclosure footer — that one follows the user's rules and stays a
 separate line. Where the target
@@ -308,7 +407,7 @@ without the script, and say so in the Phase-10 report.
 
 The Symptom/Cause/Required behavior/Verification fields follow the canonical
 failure-pattern schema defined in `skill-repo-skill`'s
-[skills/skill-repo/references/materialization-contract.md](https://github.com/netresearch/skill-repo-skill/blob/main/skills/skill-repo/references/materialization-contract.md) — do not redefine the schema here.
+[skills/skill-repo/references/materialization-contract.md](https://github.com/lufox-digital/skill-repo-skill/blob/main/skills/skill-repo/references/materialization-contract.md) — do not redefine the schema here.
 
 ## Private-repository scope
 
@@ -415,7 +514,7 @@ For `new-skill` destination:
 
 1. Resolve the name (kebab-case) from the agreed scope
 2. Resolve the target org; ask if the mandate leaves ownership unresolved
-3. Invoke `skill-repo-skill` scaffolding (see its [skills/skill-repo/references/materialization-contract.md](https://github.com/netresearch/skill-repo-skill/blob/main/skills/skill-repo/references/materialization-contract.md))
+3. Invoke `skill-repo-skill` scaffolding (see its [skills/skill-repo/references/materialization-contract.md](https://github.com/lufox-digital/skill-repo-skill/blob/main/skills/skill-repo/references/materialization-contract.md))
 4. Initial commit includes:
    - Standard scaffolding (plugin.json, composer.json, licenses, README, AGENTS.md)
    - One reference doc covering the friction pattern
@@ -454,7 +553,7 @@ action.
 
 - `references/skill-discovery.md` — How targets are identified
 - `references/destination-taxonomy.md` — Materialization formats per destination
-- [skill-repo-skill/skills/skill-repo/references/materialization-contract.md](https://github.com/netresearch/skill-repo-skill/blob/main/skills/skill-repo/references/materialization-contract.md) — Canonical failure-pattern schema
+- [skill-repo-skill/skills/skill-repo/references/materialization-contract.md](https://github.com/lufox-digital/skill-repo-skill/blob/main/skills/skill-repo/references/materialization-contract.md) — Canonical failure-pattern schema
 - Signing and merging: keep commit signing (Commit conventions above); retro never merges (SKILL.md, "Never: auto-merge")
 
 ## Bulk / outward materializations: deterministic text, byte verification

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
-<!-- SPDX-FileCopyrightText: Netresearch DTT GmbH -->
+<!-- SPDX-FileCopyrightText: Lufox Digital GmbH -->
 
 # Destination Taxonomy
 
@@ -75,32 +75,68 @@ there is still `project-rule`.
 
 **Decision records.** A decision — what was chosen, what was ruled out and
 why — is a `project-rule` too. Its place is the one the root `AGENTS.md`
-declares in its Key Decisions, as `**ADRs:** yes — <directory>` or
-`**ADRs:** no — <where decisions are recorded instead>`:
+  declares, as `**ADRs:** yes — <directory>` or
+  `**ADRs:** no — <where decisions are recorded instead>`. An instruction
+  such as “read the relevant ADRs in `docs/adr/`” also declares the directory.
 
-- With `yes`, write a new record in that directory and follow the directory's
-  own `AGENTS.md`. Never change an accepted decision in place: a new record
-  supersedes it and names it. A `**Touches:**` path that only moved with its
-  code is a reference fix and may be corrected in place.
+- With `yes`, write a new record in that directory and follow its `AGENTS.md`.
 - With `no`, write the decision where the declaration says.
 - When the declaration is missing or inconsistent (E7), choose no place.
   Report E7 and name the project owner, who decides yes or no.
 
-A rule or record about specific code names those paths in a `**Touches:**`
-field (files, directories or globs), so that E8 notices when they are gone and
-E1 when a later change crosses them:
+**ADR status.** Follow the project's status conventions and decision authority,
+including for inline ADRs. Keep an open choice `Proposed` even if the proposal
+itself merges. During review and before delivery, check which decisions the
+PR adopts. Include `Accepted` for those records in that PR so it takes effect
+on merge. An explicit decision to keep existing behaviour counts. If adoption
+is unclear, flag it for the decision owner and leave the status unchanged.
+
+When replacing a decision, name the original and explain why in a new record.
+In the adopting PR, mark the original `Superseded by ADR-NNN` and preserve
+its decision and rationale. A `**Touches:**` path that only moved with its
+code is a reference fix and may be corrected in place.
+
+**ADR anchors.** For every new or newly adopted ADR, including proposals
+and individual decisions in a shared file, read the implementation. Trace
+entry points, callers, configuration and executable instructions such as
+skill commands. Include each file where an edit could reverse this choice,
+even if unchanged in the diff. Exclude incidental edits and mere mentions.
+Never infer the choice from the diff. Before editing, save the expected
+mapping as described in [Verify ADR anchors](patch-workflow.md#verify-adr-anchors).
+
+Write one `**Touches:**` field directly below each decision's status and
+date, before any subheading. List exact repository-relative files in
+backticks. For an organizational choice with no governed file, replace
+`**Touches:**` with a single line beside the other metadata, for example
+`**No governed file:** Meeting chairs rotate by verbal agreement only.`
+The explanation must match the plan's `reason` after whitespace normalization.
+Never combine both fields or use this exception for missing evidence.
+If the project format or source prevents verification, report the gap and
+leave delivery pending.
+
+When a file disappears, trace its replacement and update the reference.
+If none exists, review what still implements the choice and whether the
+owner needs to revisit it. Never silently drop the last anchor or change
+status from a deletion alone. Leave unrelated legacy records alone.
+
+Give project rules about specific code a `**Touches:**` field too. E8 detects
+a missing file and E1 flags a later change. The reader still supports
+directories and globs in existing records and rules. Here is an inline ADR.
 
 ```markdown
-## <Short rule title>
+### ADR 1
 
-<1-2 sentences: what to do and why.>
-**Touches:** `src/retry.py`, `config/`
+**Status:** Accepted
+**Touches:** `src/retry.py`, `config/retries.toml`
 ```
 
-`check-decision-records.py` reads anchored rules in every `AGENTS.md` of the
-repository and records in the declared directory; a rule kept in another
-linked document keeps its anchors unchecked, so anchored rules belong in an
-`AGENTS.md`.
+`check-decision-records.py` reads anchored rules in each `AGENTS.md` and ADRs
+in the declared directory. A project can also declare
+`**ADRs:** no separate directory. See [decisions](docs/design.md#decisions).`
+The reader checks ADRs in directly linked local Markdown files or sections,
+including decisions under a linked heading. It skips `AGENTS.md`, `CLAUDE.md`,
+`README.md`, `index.md` and templates as ADR sources. Incidental links, remote
+URLs and links inside an index do not expand that scope.
 
 `agent-rules-skill` defines the `AGENTS.md` conventions;
 `scripts/check-decision-records.py` documents the forms it reads.
@@ -109,7 +145,7 @@ linked document keeps its anchors unchecked, so anchored rules belong in an
 
 Branch: `feat/retro-<slug>`
 Commit: Conventional Commits format; no harness-invented attribution, and the disclosure trailer the user's rules prescribe
-PR body: references the friction, describes the change, opens `## Came from` with the provenance line naming netresearch/retro-skill (template in `references/patch-workflow.md`)
+PR body: references the friction, describes the change, opens `## Came from` with the provenance line naming lufox-digital/retro-skill (template in `references/patch-workflow.md`)
 
 See `references/patch-workflow.md` for the full workflow including workspace
 selection, signing and authorization scope.

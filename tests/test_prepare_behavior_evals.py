@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """The adapter freezes raw inputs and keeps the oracle out of target context."""
 
@@ -15,11 +15,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from git_env import clean_git_env
+
 SCRIPT = (
     Path(__file__).resolve().parents[1]
     / "skills/retro/scripts/prepare-behavior-evals.py"
 )
 spec = importlib.util.spec_from_file_location("prepare_behavior_evals", SCRIPT)
+assert spec is not None and spec.loader is not None
 adapter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adapter)
 
@@ -175,6 +178,7 @@ class PrepareBehaviorEvalsTest(unittest.TestCase):
         shutil.copytree(source, copied)
         baseline = subprocess.run(
             ["sh", str(copied / "run-tests.sh")],
+            env=clean_git_env(),
             capture_output=True,
             text=True,
             check=False,
@@ -190,6 +194,7 @@ class PrepareBehaviorEvalsTest(unittest.TestCase):
         for _ in range(2):
             checked = subprocess.run(
                 ["sh", str(copied / "run-tests.sh")],
+                env=clean_git_env(),
                 capture_output=True,
                 text=True,
                 check=False,

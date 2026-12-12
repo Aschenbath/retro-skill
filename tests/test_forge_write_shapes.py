@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """Forge writes that kept `complete` false although their target is known (#188).
 
@@ -33,6 +33,7 @@ FIXTURE = (
 
 def _load(name: str, file: str):
     spec = importlib.util.spec_from_file_location(name, SCRIPTS / file)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """Unit tests for skills/retro/scripts/check-eval-samples.py.
 
@@ -21,6 +21,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from git_env import clean_git_env
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "skills" / "retro" / "scripts"
 
@@ -29,6 +31,7 @@ def load_checker():
     """Import check-eval-samples.py despite its hyphenated filename."""
     src = SCRIPTS / "check-eval-samples.py"
     spec = importlib.util.spec_from_file_location("check_eval_samples", src)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -56,18 +59,22 @@ class CheckEvalSamplesTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         repo = Path(tmp.name)
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        env = clean_git_env()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
         for key, value in (("user.email", "t@example.com"), ("user.name", "T")):
-            subprocess.run(["git", "-C", str(repo), "config", key, value], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "config", key, value], check=True, env=env
+            )
         (repo / "evals").mkdir()
         if base_evals is not None:
             self._write(repo, base_evals)
         else:
             (repo / "README.md").write_text("seed\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=env)
         subprocess.run(
             ["git", "-C", str(repo), "commit", "-q", "-m", "base", "--no-gpg-sign"],
             check=True,
+            env=env,
         )
         return repo
 
@@ -267,8 +274,8 @@ class CheckEvalSamplesTest(unittest.TestCase):
         body = repo / "body.md"
         # Carries the provenance line, or finish refuses before the eval check.
         body.write_text(
-            "## Came from\n\nOpened by a [netresearch/retro-skill]"
-            "(https://github.com/netresearch/retro-skill) `/retro` run\n",
+            "## Came from\n\nOpened by a [lufox-digital/retro-skill]"
+            "(https://github.com/lufox-digital/retro-skill) `/retro` run\n",
             encoding="utf-8",
         )
         return subprocess.run(
@@ -284,6 +291,7 @@ class CheckEvalSamplesTest(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
+            env=clean_git_env(),
         )
 
     def test_finish_refuses_a_new_eval_without_samples(self):
@@ -294,6 +302,7 @@ class CheckEvalSamplesTest(unittest.TestCase):
         self.assertIn("without samples", result.stderr)
         staged = subprocess.run(
             ["git", "-C", str(repo), "diff", "--cached", "--name-only"],
+            env=clean_git_env(),
             capture_output=True,
             text=True,
             check=True,

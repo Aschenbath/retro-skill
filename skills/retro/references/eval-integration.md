@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
-<!-- SPDX-FileCopyrightText: Netresearch DTT GmbH -->
+<!-- SPDX-FileCopyrightText: Lufox Digital GmbH -->
 
 # Eval Integration
 
@@ -60,7 +60,7 @@ checked. `materialize-pr.sh finish` runs that gate; a hand-written patch runs it
 before commit:
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/check-eval-samples.py --repo . <path>/evals.json
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_SKILL_DIR}/scripts/check-eval-samples.py --repo . <path>/evals.json
 ```
 
 The requirement is scoped to touched JSON evals and assertions supported by the
@@ -99,7 +99,7 @@ writes into a new isolated run directory:
 From the repository root, prepare only relevant cases:
 
 ```bash
-uv run skills/retro/scripts/prepare-behavior-evals.py \
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory skills/retro ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" skills/retro/scripts/prepare-behavior-evals.py \
   --case loaded-version-behind-source \
   --case promotion-pr-rejected \
   --reference references/skill-discovery.md \
@@ -164,7 +164,7 @@ already had. Do not infer hindsight merely because the later verdict changes.
 ## Reuse the shared text runner
 
 Use
-[`skill-repo-skill/scripts/run-ab-evals.sh`](https://github.com/netresearch/skill-repo-skill/blob/72f4464a7406a0ed74314bdc81aedaac06e87a76/scripts/run-ab-evals.sh)
+[`skill-repo-skill/scripts/run-ab-evals.sh`](https://github.com/lufox-digital/skill-repo-skill/blob/72f4464a7406a0ed74314bdc81aedaac06e87a76/scripts/run-ab-evals.sh)
 for classification and response comparisons. At that verified revision it
 serves no tools or MCP, fixes executor/judge aliases to `sonnet`/`haiku`, and
 writes into its checkout's `scripts/ab-results`. The adapter's `--model` records

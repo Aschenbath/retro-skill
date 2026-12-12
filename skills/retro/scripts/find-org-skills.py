@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 #
 # /// script
 # requires-python = ">=3.11"
@@ -491,7 +491,7 @@ def collect_codex(
                     and "\\" not in p
                     for p in parts
                 ):
-                    base = codex_home / "plugins" / "cache" / Path(*parts)
+                    base = codex_home / "plugins" / "cache" / Path(*parts)  # ty: ignore[invalid-argument-type]  # all() above checked each part is a str
             files = (
                 _skill_files(base, (".codex-plugin", ".claude-plugin")) if base else []
             )

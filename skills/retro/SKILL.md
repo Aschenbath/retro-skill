@@ -1,15 +1,15 @@
 ---
 # SPDX-License-Identifier: CC-BY-SA-4.0
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 name: retro
 description: "Use when a Claude Code or Codex session ends or is declared finished, a friction needs fixing, a reusable learning needs capturing, local memory needs promoting upward, or for cross-session audits — detect friction AND learnings, route each to the right destination, including team documentation, and gate 'done'. Triggers: /retro, /retro done, 'retrospective', 'capture this learning', 'fix this skill', 'promote memory', 'audit', 'alles erledigt'."
 license: "(MIT AND CC-BY-SA-4.0). See LICENSE-MIT and LICENSE-CC-BY-SA-4.0"
 compatibility: "Requires uv (runs the scripts on Python 3.11 or later), jq, and gh and/or glab (PR creation)."
 metadata:
-  author: Netresearch DTT GmbH
-  version: "3.7.1"
-  repository: https://github.com/netresearch/retro-skill
-allowed-tools: Bash(bash ${CLAUDE_SKILL_DIR}/scripts/*) Bash(${CLAUDE_SKILL_DIR}/scripts/*) Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/*) Bash(gh:*) Bash(glab:*) Bash(git:*) Bash(find:*) Bash(grep:*) Bash(jq:*) Read Write Edit Glob Grep Task
+  author: Lufox Digital GmbH
+  version: "3.11.0"
+  repository: https://github.com/lufox-digital/retro-skill
+allowed-tools: Bash(bash ${CLAUDE_SKILL_DIR}/scripts/*) Bash(${CLAUDE_SKILL_DIR}/scripts/*) Bash(gh:*) Bash(glab:*) Bash(git:*) Bash(find:*) Bash(grep:*) Bash(jq:*) Read Write Edit Glob Grep Task
 ---
 
 # Retro — LLM-driven Session Retrospection
@@ -31,7 +31,9 @@ decisions. Process critique grants no new authority.
 
 ## Modes
 
-- **`/retro`** — Sweep: the whole current session.
+- **`/retro`** — Sweep: the whole current session. A short session with no
+  pre-pass or review finding takes the fast exit after Phase 1b;
+  `/retro --full` runs the full Sweep (`references/workflow.md` § Sweep).
 - **`/retro "<problem>"`** — Spotlight: one described issue. A short or
   question-shaped argument naming retro itself (`/retro zur retro?`) reads
   two ways — the work since the last retro, or that retro run: ask one
@@ -57,10 +59,11 @@ decisions. Process critique grants no new authority.
 
 ## Pipeline (all modes)
 
-1. Mechanical pre-pass — `uv run ${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py` (Promote:
-   `uv run ${CLAUDE_SKILL_DIR}/scripts/scan-memory-inventory.py`). Every Python
-   script runs through `uv run`: its header declares Python 3.11 or later, and
-   `python3` can be an older interpreter (macOS ships 3.9). It requires `--transcript-file`, and the
+1. Mechanical pre-pass — `PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_SKILL_DIR}/scripts/detect-mechanical.py` (Promote:
+   `PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_SKILL_DIR}/scripts/scan-memory-inventory.py`). Every Python
+   script starts in this two-step form: its header declares Python 3.11 or later,
+   `python3` can be an older interpreter (macOS ships 3.9), and a plain `uv run`
+   in the session's directory executes a `.venv` interpreter it finds there. It requires `--transcript-file`, and the
    transcript is located **by content** — a token from this session — never by
    mtime: several sessions share one project slug, so the newest JSONL is
    regularly somebody else's. Codex rollout JSONL must first be converted with
@@ -69,7 +72,7 @@ decisions. Process critique grants no new authority.
    Its JSON holds `coverage.status`, `findings_total` and `findings[]`, each
    with `signal` and `name` and further fields per signal (field list:
    `references/workflow.md` § Shared pipeline).
-   Then `uv run ${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py` on the
+   Then `PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py` on the
    same transcript (its header also declares the tree-sitter parser; plain
    `python3` stops with a message): review threads, bot reviews,
    and comments on the session's PRs/MRs, their linked issues, plus normalized tracker feedback supplied via
@@ -83,7 +86,9 @@ decisions. Process critique grants no new authority.
 2. LLM enrichment — Mad/Sad/Glad perspectives, both classes (friction +
    learnings B16–B21); check each visible warning sign for the check it called
    for (B22), with the changed code's tests and one bounded probe run in a copy,
-   offline, when that code is reachable (or skipped, with the reason); distinguish observations, hypotheses and decisions;
+   offline, when that code is reachable (or skipped, with the reason); judge each
+   loaded procedure against the work it governed (B23) and each subagent brief
+   against the subagent's transcript (B24); distinguish observations, hypotheses and decisions;
    filter false positives. A prior failure is not required for a learning.
 3. Before proposing another fix for a recurring problem, a prior measure or a
    changed configuration, consult the existing attempt history. Search scoped
@@ -91,7 +96,7 @@ decisions. Process critique grants no new authority.
    leads at the original and use the evidence to keep, revise or retire the
    earlier approach. Follow `references/prior-attempts.md`. Other cross-session
    enrichment is optional (`scripts/scan-cross-session.py`).
-4. Discover skills — always run `${CLAUDE_SKILL_DIR}/scripts/find-org-skills.py`, also when the owning skill seems obvious (opening it by path is a skip that needs a deviation line) — and the repo's harness (`project-harness-inspection.md`). When the session changed files in a repository or a decision will be written there, run `uv run ${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py --repo <repo>` with each changed path, relative to the repository root, as `--changed-file` (E1, E7, E8 in `friction-catalog.md`). For each B21 candidate, search the team's records and state what was searched (`documentation-lookup.md`): not searched is unknown, never absent.
+4. Discover skills — always run `PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_SKILL_DIR}/scripts/find-org-skills.py` (not after a fast exit), also when the owning skill seems obvious (opening it by path is a skip that needs a deviation line) — and the repo's harness (`project-harness-inspection.md`). When the session changed files in a repository or a decision will be written there, run `PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py --repo <repo>` with each changed path, relative to the repository root, as `--changed-file` (E1, E7, E8 in `friction-catalog.md`). For each B21 candidate, search the team's records and state what was searched (`documentation-lookup.md`): not searched is unknown, never absent.
 5. Classify (`classification-heuristic.md`) — authority and rule purpose before
    enforcement and reach; consider simplification, tools or environment changes;
    never project-local memory. A rule, document or gate that existed does not
@@ -109,9 +114,12 @@ decisions. Process critique grants no new authority.
    when no proposal is open. A decision that belongs to another authority (a
    team norm, a product decision) is named with its owner. Do not request the
    same permission again.
-9. Materialize per destination; for Promote, drain the source last (verified).
+9. Materialize per destination. For every new or adopted ADR, check status,
+   derive and write `**Touches:**` or justify an organizational decision with
+   `**No governed file:**` (destination-taxonomy.md). Verify before delivery
+   and merge (patch-workflow.md). For Promote, drain the source last (verified).
 10. Report — with one deviation line per phase of the mode table that did not
-    run as prescribed (`references/workflow.md` § Report deviations). When
+    run as prescribed (the fast exit's single line covers Phases 2–9) (`references/workflow.md` § Report deviations). When
     proposals remain open, end with one closing question that the user answers
     in one word: `complete`, `noted` or `propose` (`references/workflow.md`
     § Closing question).
@@ -122,7 +130,7 @@ decisions. Process critique grants no new authority.
 
 When a material outcome or cost claim needs host data, use
 `scripts/collect-session-metrics.py`; for evidence-backed later opportunities,
-use `scripts/scan-cross-session.py --learning-observations <file>`. Read
+use `PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/scan-cross-session.py" --learning-observations <file>`. Read
 `references/session-metrics.md` for counter scope, unknowns and provenance.
 
 ## Boundaries

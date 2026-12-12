@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 #
 # /// script
 # requires-python = ">=3.11"
@@ -364,7 +364,7 @@ def _patch_step(
 
 
 def _tool_use(
-    tool_id: str,
+    tool_id: str | None,
     name: str,
     payload: object,
     directory: str | None,
@@ -384,7 +384,7 @@ def _tool_use(
     return {"type": "tool_use", "id": tool_id, "name": name, "input": inputs}
 
 
-def _tool_result(tool_id: str, output: str, is_error: bool) -> dict:
+def _tool_result(tool_id: str | None, output: str, is_error: bool) -> dict:
     return {
         "type": "tool_result",
         "tool_use_id": tool_id,

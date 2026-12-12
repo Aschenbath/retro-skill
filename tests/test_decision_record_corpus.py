@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """Smoke corpus for skills/retro/scripts/check-decision-records.py.
 
@@ -41,6 +41,7 @@ CORPUS = REPO_ROOT / "tests" / "fixtures" / "decision-records"
 def _load():
     path = REPO_ROOT / "skills" / "retro" / "scripts" / "check-decision-records.py"
     spec = importlib.util.spec_from_file_location("check_decision_records", path)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 #
 # /// script
 # requires-python = ">=3.11"
@@ -16,6 +16,7 @@ mechanical friction candidates. Output is JSON, consumed by the LLM in Schicht B
 Usage:
     uv run detect-mechanical.py --transcript-file <path> [--output-format json]
     uv run detect-mechanical.py --transcript-file <path> --signals A1,A6,A17
+    uv run detect-mechanical.py --transcript-file <path> --scan-since <ISO time>
 
 Signals implemented (Schicht A — full catalog):
     A1  Tool errors
@@ -50,15 +51,16 @@ from __future__ import annotations
 
 import argparse
 import functools
-import importlib.util
+import html
 import itertools
 import json
 import re
 import shlex
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Iterable
-from pathlib import Path
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 try:
@@ -72,17 +74,19 @@ except ImportError:  # pragma: no cover - depends on how the script is started
     )
 
 
+# The tests load this script by path, so its directory is not on sys.path there.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sibling_loader import load_sibling
+
+
 def _load_sibling(filename: str):
     """A sibling script, loaded by path: its name is hyphenated like ours."""
-    path = Path(__file__).resolve().parent / filename
-    spec = importlib.util.spec_from_file_location(path.stem.replace("-", "_"), path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load_sibling(__file__, filename)
 
 
 _masking = _load_sibling("mask-secrets.py")
 mask, squeeze = _masking.mask, _masking.squeeze
+fill_nested_result = _load_sibling("transcript-results.py").fill_nested_result
 
 # Line-start correction openers (EN + DE). Anchored so a mid-sentence "no" /
 # "nicht" inside ordinary prose does not trip the signal.
@@ -110,11 +114,12 @@ BOT_ATTRIBUTION = re.compile(
     r"(Generated with Claude|Co-Authored-By:\s*Claude|🤖)",
     re.IGNORECASE,
 )
-# `(?<!HEAD )is now`: git prints "HEAD is now at <sha>" on every checkout/worktree
-# add, which is a position report, not a deprecation — it fired seven times in one
-# session before the lookbehind.
+# No bare "is now": over 299 stored transcripts (2026-12-09) it matched 1274 tool
+# results and none was a deprecation. It caught a hook's denial text ("so it is now
+# a gate"), a forge's rename notice on every push, prose in PR bodies and git's
+# "HEAD is now at <sha>". A real deprecation notice also says "deprecated".
 OUTDATED_TOOL = re.compile(
-    r"\b(deprecated|(?<!HEAD )is now|use\s+\S+\s+instead|no longer supported)\b",
+    r"\b(deprecated|use\s+\S+\s+instead|no longer supported)\b",
     re.IGNORECASE,
 )
 #: Slash commands the client handles itself; no Skill call can ever follow them.
@@ -365,7 +370,7 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
             # (the `turn` numbers) stay those of the file.
             if _is_request_log(ev):
                 ev = {}
-            events.append(ev)
+            events.append(fill_nested_result(ev))
     return events
 
 
@@ -407,18 +412,115 @@ def transcript_coverage(events: list[dict[str, Any]]) -> dict[str, Any]:
 COMMAND_NAME = re.compile(r"[A-Za-z0-9][\w.-]*")
 
 
+def parse_time(value: object) -> datetime | None:
+    """ISO 8601 with `Z` or an offset; without one it is UTC.
+
+    The reading of collect-review-findings.py's `--scan-since`, so one value
+    cuts both at the same event.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
+
+
+def blank_before(
+    events: list[dict[str, Any]], cutoff: datetime
+) -> tuple[list[dict[str, Any]], int, int]:
+    """(events with those older than `cutoff` blanked, blanked, at or after it).
+
+    An event without a timestamp is kept, and counts for neither number.
+    """
+    out, older, newer = [], 0, 0
+    for ev in events:
+        stamp = parse_time(ev.get("timestamp"))
+        if stamp is not None and stamp < cutoff:
+            older += 1
+            ev = {}
+        elif stamp is not None:
+            newer += 1
+        out.append(ev)
+    return out, older, newer
+
+
+def _codex_skill_link(text: str, prefix: re.Pattern[str]) -> tuple[str, str] | None:
+    """Stop at the matching link delimiter, even with parentheses in folder names."""
+    match = prefix.match(text)
+    if not match:
+        return None
+    depth = 1
+    for i in range(match.end(), len(text)):
+        char = text[i]
+        if char in "\r\n":
+            return None
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                if text.endswith(("/SKILL.md", "\\SKILL.md"), 0, i) and (
+                    i + 1 == len(text) or text[i + 1].isspace()
+                ):
+                    return match["name"], text[match.start("root") : i]
+                break
+    return None
+
+
+def _command_text(ev: dict, *, separator: str = " ") -> str:
+    content = _message(ev).get("content")
+    if isinstance(content, list):
+        return separator.join(
+            b["text"]
+            for b in content
+            if isinstance(b, dict) and isinstance(b.get("text"), str)
+        )
+    return content if isinstance(content, str) else ""
+
+
+def _matches_codex_skill_record(
+    link: tuple[str, str], human: dict, following: dict
+) -> bool:
+    """A plain link stands on its own. An adjacent skill injection must agree."""
+    if following.get("type") != "user" or following.get("isMeta") is not True:
+        return True
+    # codex-transcript.py reads message blocks as separate lines.
+    record = _command_text(following, separator="\n").lstrip()
+    if not record.startswith("<skill>"):
+        return True
+    header = re.match(
+        r"<skill>\r?\n<name>([^<\r\n]+)</name>\r?\n<path>([^\r\n]+)</path>(?=\r?\n|\Z)",
+        record,
+    )
+    name, path = link
+    if human.get("isMeta") is not False or not header or header[1] != name:
+        return False
+    # Desktop sometimes doubles a Windows separator in the link target.
+    return path == header[2] or (
+        PureWindowsPath(path).is_absolute()
+        and PureWindowsPath(path) == PureWindowsPath(header[2])
+    )
+
+
 def last_command_event(events: list[dict[str, Any]], name: str) -> int | None:
     """Index of the last event that invoked the slash command /NAME, or None.
 
-    Two shapes count, and only at the very start of a user message, so a
+    Four shapes count. Three only at the very start of a user message, so a
     message that quotes or mentions the command does not:
       - Claude Code's expansion, `<command-message>…</command-message>` then
         `<command-name>/NAME</command-name>`; a plugin command carries its
         namespace (`/retro:retro`);
-      - the typed command as plain text, `/NAME` (or `$NAME`, which is how
-        OpenCode and OpenChamber invoke a skill) followed by whitespace or the
-        end, which is what codex-transcript.py and opencode-transcript.py
-        render an invocation as.
+      - the typed command as plain text, `/NAME` or `$NAME` followed by
+        whitespace or the end;
+      - a Codex skill link, such as `[$plugin:NAME](/path/to/SKILL.md)`, with
+        a local absolute path and the same trailing boundary. If the next
+        event injects a skill, its name and path must match the human link.
+    The fourth is the agent's own call of the skill, a `Skill` tool_use whose
+    `skill` is NAME or a namespaced NAME (`retro:retro`). A trigger phrase
+    such as "alles erledigt?" starts /retro done this way, with no command tags
+    anywhere in the transcript.
     NAME must match COMMAND_NAME; the caller checks that.
     """
     ns = r"[/$](?:[\w.-]+:)?" + re.escape(name)
@@ -427,22 +529,48 @@ def last_command_event(events: list[dict[str, Any]], name: str) -> int | None:
         r"<command-name>" + ns + r"</command-name>"
     )
     typed = re.compile(r"\A\s*" + ns + r"(?:\s|\Z)")
+    skill = re.compile(r"(?:[\w.-]+:)?" + re.escape(name))
+    codex_prefix = re.compile(
+        r"\A(?:[ \t]*\r?\n)* {0,3}\[\$(?P<name>" + skill.pattern + r")\]\("
+        r"(?P<root>[A-Za-z]:[\\/]|/(?!/))"
+    )
     last = None
     for k, ev in enumerate(events):
+        if ev.get("type") == "assistant":
+            if _calls_skill(ev, skill):
+                last = k
+            continue
         if ev.get("type") != "user":
             continue
-        content = _message(ev).get("content")
-        if isinstance(content, list):
-            content = " ".join(
-                b["text"]
-                for b in content
-                if isinstance(b, dict) and isinstance(b.get("text"), str)
-            )
-        if isinstance(content, str) and (
-            expansion.match(content) or typed.match(content)
-        ):
+        content = _command_text(ev)
+        if expansion.match(content) or typed.match(content):
             last = k
+        elif ev.get("isMeta") is not True and (
+            link := _codex_skill_link(content, codex_prefix)
+        ):
+            following = events[k + 1] if k + 1 < len(events) else {}
+            if _matches_codex_skill_record(link, ev, following):
+                last = k
     return last
+
+
+def _calls_skill(ev: dict, skill: re.Pattern[str]) -> bool:
+    """True when the assistant event holds a Skill tool_use whose `skill` fully matches."""
+    blocks = _message(ev).get("content")
+    if not isinstance(blocks, list):
+        return False
+    for b in blocks:
+        if (
+            not isinstance(b, dict)
+            or b.get("type") != "tool_use"
+            or b.get("name") != "Skill"
+        ):
+            continue
+        inp = b.get("input")
+        name = inp.get("skill") if isinstance(inp, dict) else None
+        if isinstance(name, str) and skill.fullmatch(name):
+            return True
+    return False
 
 
 def _message(ev: dict) -> dict:
@@ -580,6 +708,13 @@ class ToolUse(tuple):
     """
 
     message_id: str | None
+    # Called from a Code Mode script, which read the result in the model's place.
+    nested: bool = False
+    # Called from a Code Mode script, whether or not its result was filled in.
+    virtual: bool = False
+    # Ordinal of the issuing assistant message among all assistant messages
+    # with an id; set by extract_tool_uses.
+    turn: int | None = None
 
     def __new__(cls, fields: tuple, message_id: str | None = None):
         obj = super().__new__(cls, fields)
@@ -596,6 +731,21 @@ def message_key(tool_use: tuple) -> tuple:
     """
     mid = getattr(tool_use, "message_id", None)
     return ("id", mid) if mid else ("event", tool_use[0])
+
+
+def message_positions(tool_uses) -> list[int]:
+    """Position of each call in assistant messages, the unit of the A2 window.
+
+    A call from extract_tool_uses carries `turn`, the ordinal of its assistant
+    message: one Code Mode script spans many transcript events but is one
+    message, and a Cursor event is one message. A hand-built tuple carries only
+    its event index; a call and its result are two events, so half the index
+    stands in for the message.
+    """
+    return [
+        turn if (turn := getattr(use, "turn", None)) is not None else use[0] // 2
+        for use in tool_uses
+    ]
 
 
 _PendingUse = tuple[int, str, dict, "str | None"]
@@ -662,7 +812,9 @@ def _pair_tool_result(block: dict, pending: dict[str, _PendingUse]) -> ToolUse |
     i_use, name, inp, message_id = pending.pop(use_id)
     result = _result_text(block.get("content", ""))
     is_error = block.get("is_error", False)
-    return ToolUse((i_use, name, inp, result, bool(is_error)), message_id)
+    use = ToolUse((i_use, name, inp, result, bool(is_error)), message_id)
+    use.nested = block.get("nested") is True
+    return use
 
 
 def _pair_block(
@@ -691,23 +843,84 @@ def _pair_block(
     return None
 
 
+#: Claude Code's Code Mode writes each call of a REPL script as its own event with
+#: a generated `message.id`, after the message that holds the REPL call. Measured on
+#: one transcript (2026-11-25): the `tool_use` ids of these calls start with this
+#: prefix, and calls that ran together in one script read as retries (A2) and as a
+#: serial run (A5).
+CODE_MODE_CALL_PREFIX = "repl_"
+#: The tool that runs a Code Mode script. A message holding only a `Poll` can sit
+#: between the calls of one script, so only a REPL call starts a new script.
+CODE_MODE_TOOL = "REPL"
+#: Claude Code records a failed Code Mode script as a virtual REPL call with an
+#: id of this prefix and no input. It is the issuing script's error, not a call.
+CODE_MODE_ERROR_PREFIX = "repl-error-"
+
+
+def _attribute_to_issuer(
+    msg: dict, block: object, issuer: str | None
+) -> tuple[dict, str | None]:
+    """Return the message a block counts under, and the issuer for the next block.
+
+    A call of a Code Mode script counts under the message that issued the script.
+    A REPL call makes its own message the issuer; any other call leaves it.
+    The error record of a failed script counts under the issuer too.
+    """
+    if not (isinstance(block, dict) and block.get("type") == "tool_use"):
+        return msg, issuer
+    use_id = str(block.get("id") or "")
+    if use_id.startswith(CODE_MODE_ERROR_PREFIX):
+        return ({**msg, "id": issuer} if issuer else msg), issuer
+    if not use_id.startswith(CODE_MODE_CALL_PREFIX):
+        if block.get("name") == CODE_MODE_TOOL:
+            return msg, msg.get("id") or issuer
+        return msg, issuer
+    if issuer:
+        return {**msg, "id": issuer}, issuer
+    return msg, issuer
+
+
+def _note_turn(
+    turns: dict[tuple, int], ev: dict, msg: dict, block_msg: dict, i: int
+) -> None:
+    """Give the assistant message a block counts under its ordinal, once.
+
+    The message is keyed as `message_key` keys a call: by its id, or by its
+    event where it has none (Cursor writes one message per event).
+    """
+    if (msg.get("role") or ev.get("role") or ev.get("type")) != "assistant":
+        return
+    mid = block_msg.get("id")
+    turns.setdefault(("id", mid) if mid else ("event", i), len(turns))
+
+
 def extract_tool_uses(events: Iterable[dict]) -> list[ToolUse]:
     """Return (event_index, tool_name, input, result_text, is_error) per call.
+
+    A call of a Code Mode script gets the id of the message that issued the script.
 
     A call with an id is returned once its tool_result pairs with it; a call
     without one (Cursor) is returned where it was issued, with an empty result.
     """
     out = []
     tool_uses_pending: dict[str, _PendingUse] = {}
+    issuer: str | None = None  # id of the last message holding a REPL call
+    turns: dict[tuple, int] = {}  # message_key of an assistant message -> ordinal
     for i, ev in enumerate(events):
         msg = _message(ev)
-        content = msg.get("content") or []
-        if not isinstance(content, list):
+        content = msg.get("content")
+        if not isinstance(content, list) or not content:
+            _note_turn(turns, ev, msg, msg, i)  # a text-only message counts too
             continue
         for block in content:
-            paired = _pair_block(i, msg, block, tool_uses_pending)
+            block_msg, issuer = _attribute_to_issuer(msg, block, issuer)
+            _note_turn(turns, ev, msg, block_msg, i)
+            paired = _pair_block(i, block_msg, block, tool_uses_pending)
             if paired is not None:
+                paired.virtual = ev.get("isVirtual") is True
                 out.append(paired)
+    for use in out:
+        use.turn = turns.get(message_key(use))
     return out
 
 
@@ -1076,9 +1289,79 @@ def shape_histogram(tool_uses) -> dict[str, list[int]]:
     return hist
 
 
+# A wait for a fixed time: timeout ends it with 124, as intended. Anything beside
+# it in the call, and any other command that runs out of time, stays an error.
+# One prefix is allowed: the directory change Claude Code's Code Mode writes in
+# front of a command that a script runs with .cwd(). It quotes the directory.
+# The prefix stays on one line: after a newline the quoted path is a command.
+PLANNED_WAIT = re.compile(
+    r"(?:cd[ \t]+'[^']*'(?:\\''[^']*')*[ \t]+&&[ \t]+)?"
+    r"timeout\s+\d+(?:\.\d+)?[smhd]?\s+tail\s+-f\s+/dev/null"
+)
+
+
+def _is_planned_wait(inp: dict, result: str) -> bool:
+    command = inp.get("command") if isinstance(inp, dict) else None
+    return (
+        isinstance(command, str)
+        and result.strip() == "Exit code 124"
+        and bool(PLANNED_WAIT.fullmatch(command.strip().removesuffix(";").rstrip()))
+    )
+
+
+# How much of an inner error has to reappear in the script's error.
+INNER_ERROR_PREFIX = 60
+INNER_ERRORS_FOOTER = "\n\nInner tool errors (likely root cause):"
+
+
+def _inner_calls(tool_uses, k: int):
+    """The calls of the Code Mode script at `k`: `isVirtual`, beside its result.
+
+    A dispatched script's error is itself such a record and follows its calls. A
+    script that returned its output directly is followed by them. Another REPL
+    record is another script.
+    """
+    if getattr(tool_uses[k], "virtual", False):
+        beside = reversed(tool_uses[:k])
+    else:
+        beside = iter(tool_uses[k + 1 :])
+    for use in beside:
+        if not getattr(use, "virtual", False) or use[1] == "REPL":
+            return
+        yield use
+
+
+def _repeats_inner_error(tool_uses, k: int) -> bool:
+    """True for a failed Code Mode script that only passes on a call's error.
+
+    Its error repeats one of its calls' when it quotes that error, or when it is
+    the shell wrapper's `ShellError`, which names no cause of its own.
+    """
+    _i, name, _inp, result, is_error = tool_uses[k]
+    if name != "REPL" or not is_error:
+        return False
+    text = result
+    if not getattr(tool_uses[k], "virtual", False):
+        # Direct output is escaped and wrapped, <repl-output> <error>…</error>,
+        # and ends with a list of inner errors, handled ones included.
+        error = result.partition("<error>")[2] or result
+        text = html.unescape(error.partition(INNER_ERRORS_FOOTER)[0])
+    for _j, inner_name, _inner_inp, inner, inner_error in _inner_calls(tool_uses, k):
+        head = inner.strip()[:INNER_ERROR_PREFIX]
+        if not inner_error or not head:
+            continue
+        if head in text:
+            return True
+        if inner_name == "Bash" and text.startswith("ShellError: Command failed"):
+            return True
+    return False
+
+
 def signal_tool_errors(tool_uses) -> list[dict]:
     out = []
-    for i, name, inp, result, is_error in tool_uses:
+    for k, (i, name, inp, result, is_error) in enumerate(tool_uses):
+        if _is_planned_wait(inp, result) or _repeats_inner_error(tool_uses, k):
+            continue
         head = result[:200]
         # Trust the harness is_error flag unconditionally (an authoritative
         # failure). Only the text-based fallback is gated by A1_BENIGN, so
@@ -1097,33 +1380,106 @@ def signal_tool_errors(tool_uses) -> list[dict]:
     return out
 
 
+#: Tools whose `description` is the agent's label for the call, not an argument.
+_LABELLED_TOOLS = {"Agent", "Bash", "Monitor", CODE_MODE_TOOL}
+
+
+def _retry_key(name: str, inp: dict) -> str | None:
+    """The call as A2 compares it: tool name and arguments.
+
+    The `description` of a Bash, REPL, Monitor or Agent call is a label, so
+    two runs of one command with different labels are the same call. A REPL
+    record without input is the error of a failed script
+    (CODE_MODE_ERROR_PREFIX): no call.
+    """
+    if name == CODE_MODE_TOOL and not inp:
+        return None
+    labelled = name in _LABELLED_TOOLS
+    args = {k: v for k, v in inp.items() if not (labelled and k == "description")}
+    return name + " " + json.dumps(args, sort_keys=True, default=str)
+
+
+def _entry(key: object, value: object) -> str:
+    """One argument as `key=value`, its whole value hidden where a mask hits it.
+
+    The mask reads a header (`Authorization: Bearer …`) by its colon and an
+    assignment (`password=…`) by its equals sign, and it stops at a space or
+    a quote. So a value is tried in both forms, and any hit hides all of it:
+    the words of a value after a space, or a credential next to the one the
+    hit covered (`Cookie: api_token=…; session=…`), never reach the finding.
+    """
+    shown = _raw_value(value)
+    if any(mask(text) != text for text in (f"{key}={shown}", f"{key}: {shown}")):
+        return f"{key}={_masking.MARKER}"
+    return f"{key}={shown}"
+
+
+def _raw_value(value: object) -> str:
+    """A value as typed: the strings of a list or dict joined, never their repr.
+
+    A string that a mask hits is hidden whole, as in `_entry`.
+    """
+    if isinstance(value, dict):
+        return " ".join(_entry(k, v) for k, v in value.items())
+    if isinstance(value, list | tuple):
+        return " ".join(_raw_value(v) for v in value)
+    shown = str(value)
+    return _masking.MARKER if mask(shown) != shown else shown
+
+
+def _retry_display(name: str, inp: dict) -> str:
+    """The call as a finding shows it, built from the raw values.
+
+    Masking runs on this text (squeeze), so it must hold the values as typed:
+    JSON or repr escaping can split a credential so that the mask no longer
+    matches.
+    """
+    if name == "Bash":
+        command = str(inp.get("command") or "")
+        return _masking.MARKER if mask(command) != command else command
+    args = " ".join(_entry(k, v) for k, v in sorted(inp.items()) if k != "description")
+    return f"{name} {args}".strip()
+
+
 def signal_retry_clusters(tool_uses, window: int = DEFAULT_RETRY_WINDOW) -> list[dict]:
+    """A2: one call, identical in tool and arguments, in 3+ messages within `window`.
+
+    The window counts assistant messages (`message_positions`). A call that
+    differs in any argument is a different call: three reads of three files are
+    work, three reads of one file within five messages are a loop. Whether a
+    call failed does not matter, so a polling loop counts too.
+    Counted once per assistant message: calls issued together in one message
+    (a parallel batch, or one Code Mode script) are not retries of each other.
+    """
     out = []
-    # Grouped by command shape: "Bash three times" says nothing, "gh pr view
-    # three times in five turns" is the finding.
-    # Counted once per assistant message: a retry needs the previous result, so
-    # it is always a later message, while calls issued together in one message
-    # (a parallel batch) are not retries of each other.
-    by_tool: dict[str, list[int]] = defaultdict(list)
+    by_call: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    shape: dict[str, str] = {}
+    shown: dict[str, str] = {}
     seen: set[tuple[str, tuple]] = set()
-    for use in tool_uses:
+    for use, pos in zip(tool_uses, message_positions(tool_uses), strict=True):
+        call = _retry_key(use[1], use[2])
         key = message_key(use)
-        for sh in shape_of(use[1], use[2]):
-            if (sh, key) not in seen:
-                seen.add((sh, key))
-                by_tool[sh].append(use[0])
-    for name, turns in by_tool.items():
-        if len(turns) < 3:
+        if call is None or (call, key) in seen:
             continue
-        # Detect 3+ within window
-        for j in range(len(turns) - 2):
-            if turns[j + 2] - turns[j] <= window * 2:
+        seen.add((call, key))
+        by_call[call].append((pos, use[0]))
+        shape.setdefault(call, next(iter(shape_of(use[1], use[2])), use[1]))
+        shown.setdefault(call, _retry_display(use[1], use[2]))
+    for call, calls in by_call.items():
+        if len(calls) < 3:
+            continue
+        # A late call of a detached script counts under its issuing message,
+        # which can come before a call made in between.
+        calls.sort()
+        for j in range(len(calls) - 2):
+            if calls[j + 2][0] - calls[j][0] <= window:
                 out.append(
                     {
                         "signal": "A2",
                         "name": "tool_retry_cluster",
-                        "tool": name,
-                        "turns": turns[j : j + 3],
+                        "tool": shape[call],
+                        "call": squeeze(shown[call], 160),
+                        "turns": [ev for _, ev in calls[j : j + 3]],
                     }
                 )
                 break
@@ -1132,7 +1488,10 @@ def signal_retry_clusters(tool_uses, window: int = DEFAULT_RETRY_WINDOW) -> list
 
 def signal_verbose_results(tool_uses) -> list[dict]:
     out = []
-    for i, name, inp, result, is_error in tool_uses:
+    for use in tool_uses:
+        i, name, _inp, result, _is_error = use
+        if getattr(use, "nested", False):
+            continue  # it never entered the context; the script's own result did
         if len(result) > LARGE_TOOL_RESULT_BYTES:
             out.append(
                 {
@@ -1228,9 +1587,28 @@ def signal_prompt_sequence_repetition(
     return out
 
 
+# The tools every session alternates between. A sequence made only of these names
+# says nothing about what was done: 74 of 84 findings in one measured window.
+_GENERIC_TOOLS = {
+    "Agent",
+    "Bash",
+    "Edit",
+    "Glob",
+    "Grep",
+    "MultiEdit",
+    "NotebookEdit",
+    "Poll",
+    "REPL",
+    "Read",
+    "Task",
+    "Write",
+}
+
+
 def signal_tool_sequence_repetition(
     tool_uses, n: int = DEFAULT_SEQ_NGRAM
 ) -> list[dict]:
+    """A9: the same run of tools again, where at least one names the work."""
     out = []
     if len(tool_uses) < n * 2:
         return out
@@ -1239,7 +1617,7 @@ def signal_tool_sequence_repetition(
     for i in range(len(names) - n + 1):
         counter[tuple(names[i : i + n])] += 1
     for ngram, cnt in counter.items():
-        if cnt >= 2:
+        if cnt >= 2 and not _GENERIC_TOOLS.issuperset(ngram):
             out.append(
                 {
                     "signal": "A9",
@@ -1796,7 +2174,7 @@ def _a11_sed_substitution_flags(script: str) -> str | None:
     handing `;d` back as "flags" let a destructive command inherit an
     exemption written for a version bump. Found in review.
     """
-    rest = script[A11_SED_ADDRESS_RE.match(script).end() :]
+    rest = script[A11_SED_ADDRESS_RE.match(script).end() :]  # ty: ignore[missing-union-attribute]  # every part of the pattern is optional
     if len(rest) < 2 or rest[0] != "s" or rest[1].isalnum() or rest[1].isspace():
         return None
     delim, i, seen = rest[1], 2, 0
@@ -2204,10 +2582,11 @@ def signal_repeated_probe(tool_uses, min_count: int = A19_MIN_COUNT) -> list[dic
     Read-only probes are the expensive case: each one costs a round trip and
     tokens, and the same derived answer is recomputed from scratch every time.
     The finding names the shape and the count so the proposal can be concrete
-    ("wrap these in a script") instead of "you used many tools".
+    ("wrap these in a script") instead of "you used many tools". Shell commands
+    only: a tool name (`Write`, `Poll`) has no subcommand to script.
     """
     out = []
-    hist = shape_histogram(tool_uses)
+    hist = shape_histogram([use for use in tool_uses if use[1] == "Bash"])
     for shape, turns in sorted(hist.items(), key=lambda kv: -len(kv[1])):
         if len(turns) < min_count:
             continue
@@ -2482,7 +2861,7 @@ def signal_rule_exists_but_violated(
     return out
 
 
-SIGNAL_FUNCS = {
+SIGNAL_FUNCS: dict[str, Callable[..., list[dict]]] = {
     "A1": signal_tool_errors,
     "A2": signal_retry_clusters,
     "A3": signal_verbose_results,
@@ -2532,10 +2911,19 @@ def main() -> int:
     parser.add_argument(
         "--since-command",
         metavar="NAME",
-        help="Analyse only the events from the last /NAME slash command on "
+        help="Analyse only the events from the last invocation of NAME on "
         "(e.g. 'retro' for Phase 11, the self-check of a retro run). Earlier "
         "events are blanked, not removed, so turn numbers stay those of the "
         "whole transcript. Exits 2 when /NAME never ran.",
+    )
+    parser.add_argument(
+        "--scan-since",
+        metavar="ISO",
+        help="Analyse only the events at or after this ISO 8601 time (UTC without "
+        "an offset), e.g. the end of the previous retro on a repeat run. Earlier events are blanked "
+        "as with --since-command, but state set by them still counts; events without a timestamp are kept; a call "
+        "issued before it is not analysed, even when its result came after. "
+        "Exits 2 when no event is that late.",
     )
     args = parser.parse_args()
 
@@ -2580,10 +2968,33 @@ def main() -> int:
             )
             return 2
         events = [ev if k >= since_event else {} for k, ev in enumerate(events)]
-    user_texts = extract_user_texts(events)
-    assistant_texts = extract_assistant_texts(events)
-    tool_uses = extract_tool_uses(events)
-    bypass_from = bypass_permissions_from(events)
+    # `is None`: an empty value is given, not omitted, and must not widen the
+    # scan to the whole session.
+    events_before = None
+    all_events = events
+    if args.scan_since is not None:
+        cutoff = parse_time(args.scan_since)
+        if cutoff is None:
+            print(
+                f"--scan-since is not an ISO 8601 time: {args.scan_since!r}",
+                file=sys.stderr,
+            )
+            return 2
+        events, events_before, newer = blank_before(events, cutoff)
+        if not newer:
+            # An empty finding list here would read as "nothing happened since".
+            print(
+                f"No event at or after {args.scan_since} in {args.transcript_file}",
+                file=sys.stderr,
+            )
+            return 2
+    # Read whole, then cut: what was set before the window (the permission mode, a
+    # scheduled prompt, the branch, a verification run) still holds inside it.
+    all_tool_uses = extract_tool_uses(all_events)
+    user_texts = [t for t in extract_user_texts(all_events) if events[t[0]]]
+    assistant_texts = [t for t in extract_assistant_texts(all_events) if events[t[0]]]
+    tool_uses = [use for use in all_tool_uses if events[use[0]]]
+    bypass_from = bypass_permissions_from(all_events)
 
     selected = {s.strip() for s in args.signals.split(",") if s.strip()}
     findings = []
@@ -2602,7 +3013,9 @@ def main() -> int:
         elif func is signal_tool_count_vs_task:
             findings.extend(func(tool_uses, user_texts))
         elif func is signal_skipped_verification:
-            findings.extend(func(assistant_texts, tool_uses))
+            findings.extend(func(assistant_texts, all_tool_uses))
+        elif func is signal_main_branch_work:
+            findings.extend(f for f in func(all_tool_uses) if events[f["turn"]])
         elif func is signal_wrong_tool_choice:
             findings.extend(func(tool_uses, bypass_from))
         elif func is signal_rule_exists_but_violated:
@@ -2623,7 +3036,9 @@ def main() -> int:
             if fn is None:
                 continue
             if fn is signal_skipped_verification:
-                dep_findings.extend(fn(assistant_texts, tool_uses))
+                dep_findings.extend(fn(assistant_texts, all_tool_uses))
+            elif fn is signal_main_branch_work:
+                dep_findings.extend(f for f in fn(all_tool_uses) if events[f["turn"]])
             elif fn is signal_wrong_tool_choice:
                 # Same suppression as the reported pass — otherwise C6 still
                 # counts the findings A11 just withheld and escalates on them.
@@ -2654,6 +3069,9 @@ def main() -> int:
     }
     if since_event is not None:
         summary["since_event"] = since_event
+    if events_before is not None:
+        summary["scan_since"] = cutoff.isoformat()
+        summary["events_before_scan_since"] = events_before
     if args.output_format == "json":
         print(_report_json(summary))
     else:
@@ -2662,6 +3080,11 @@ def main() -> int:
             f"Events: {summary['events_total']}  User msgs: {summary['user_messages']}  Tool uses: {summary['tool_uses']}"
         )
         print(f"Input format: {coverage['status']}")
+        if events_before is not None:
+            print(
+                f"--scan-since {summary['scan_since']}: "
+                f"{events_before} events before it were not read"
+            )
         print(f"Findings: {summary['findings_total']}")
         for f in findings:
             print(f"  - [{f['signal']}] {f['name']}: {f}")

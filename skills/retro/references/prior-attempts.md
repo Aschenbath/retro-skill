@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
-<!-- SPDX-FileCopyrightText: Netresearch DTT GmbH -->
+<!-- SPDX-FileCopyrightText: Lufox Digital GmbH -->
 
 # Use the history of a recurring problem
 
@@ -30,6 +30,15 @@ learning contract without a history search.
    record. When a changed revision makes results incomparable, report the
    groups separately before computing any C4 rates. Retain old identifiers when
    consolidating references to the same attempt.
+
+Before repeating a study, run `PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py --repo <repo>`
+or reuse its output. Check `records` even when there are no findings. Open
+the relevant `path` at `line` and cite the decision's status, result and
+limits. Check the original evidence and each alternative's conditions for
+a new trial. `revisit` gives a preview and `null` means
+no cue was extracted. If nothing relevant changed, reuse the evidence.
+Otherwise name the changed condition and the comparison it warrants.
+A proposal can supply evidence without binding the project.
 
 Use only sources and projects covered by the task. Consult memories through
 their existing read interface or scoped notes. For example, search a host

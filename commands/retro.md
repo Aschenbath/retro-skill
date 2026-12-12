@@ -1,6 +1,6 @@
 ---
 # SPDX-License-Identifier: CC-BY-SA-4.0
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 description: "Session retrospection — detect friction AND reusable learnings, classify into destinations, materialize approved learnings"
 ---
 
@@ -14,7 +14,7 @@ for BOTH:
 2. **Reusable knowledge that went RIGHT but is not captured anywhere yet** — a
    learning worth propagating so nobody re-derives it. It leaves no error signal,
    so you must look for it deliberately; a smooth session is **not** an empty
-   retro.
+   retro. The one bounded exception is the fast exit in Phase 1b.
 
 Improve accepted task completion at the required quality within economically
 feasible time and cost. Analyze both classes using the claim kinds,
@@ -27,6 +27,7 @@ a reasoned no-op needs no invented rule. Missing evidence remains unknown.
 
 ```
 /retro                                Sweep — full current session
+/retro --full                         Sweep without the fast exit (Phase 1b)
 /retro "<problem description>"        Spotlight — focus on one issue
 /retro outcome [session-id|--since N] Outcome — post-hoc review of past session(s)
 /retro audit [--scope X]              Audit — cross-session architectural review
@@ -39,7 +40,7 @@ a reasoned no-op needs no invented rule. Missing evidence remains unknown.
 Run the deterministic friction detector against the session transcript:
 
 ```bash
-uv run ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/detect-mechanical.py \
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_PLUGIN_ROOT}/skills/retro" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/detect-mechanical.py \
   --transcript-file ~/.claude/projects/<slug>/<session-id>.jsonl \
   --output-format json
 ```
@@ -55,6 +56,10 @@ verbatim phrase from **this** conversation before analysing it — the selection
 procedure, its guards and the reasons behind them are in
 `${CLAUDE_PLUGIN_ROOT}/skills/retro/references/workflow.md` § Shared pipeline.
 
+On a repeat `/retro` in one session, add `--scan-since <time of the previous
+retro>` (ISO 8601, UTC without an offset): earlier findings were already proposed. The review collector
+in Phase 1b takes the same option.
+
 Output is one JSON object: `coverage.status`, `findings_total` and
 `findings[]`, each finding with `signal` (`A1`, …) and `name` and further
 fields that differ per signal. The field list is in
@@ -68,8 +73,8 @@ Read what reviewers, bots and ticket owners wrote about the session's work —
 most of it never entered the transcript:
 
 ```bash
-uv run ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/collect-review-findings.py \
-  --transcript-file <the transcript confirmed in Phase 1>
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_PLUGIN_ROOT}/skills/retro" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/collect-review-findings.py \
+  --transcript-file <the transcript confirmed in Phase 1> --output-format json
 ```
 
 The subagents' transcripts beside it (`<session id>/subagents/agent-*.jsonl`)
@@ -92,6 +97,43 @@ tracker: read what it created and supply that tracker's feedback with
 `--feedback-file`. Field meanings and how to read them:
 `${CLAUDE_PLUGIN_ROOT}/skills/retro/references/friction-catalog.md` § Feedback from outside the transcript.
 
+### Fast exit (Sweep only)
+
+Stop the Sweep here when all of these hold, read from the JSON of both
+scripts (`--output-format json`):
+
+- Phase 1 exited 0 with `coverage.status` `supported` and `findings_total` 0;
+- this collector, run without `--scan-since`, exited 0 with `complete: true`,
+  empty `findings`, empty `unresolved_forge_commands` and exactly one entry
+  in `transcripts`;
+- `user_messages` ≤ 3 and `tool_uses` ≤ 10 in the Phase 1 output (the calls
+  this run made to locate the transcript count too);
+- the transcript is a Claude Code transcript, located and confirmed by its
+  token; never a Codex or opencode rollout.
+
+Then skip Phases 2–9, run Phase 11, and report only:
+
+```
+Fast exit: <transcript path>; <each condition with its measured value>. Run /retro --full for the full Sweep.
+Phases 2–9: skipped — fast exit (ADR-004).
+B21: none (fast exit)
+Phase 11 (self-check): <its line>
+```
+
+Otherwise one line names the condition that failed
+(`No fast exit: <condition> — <measured value>`) and the Sweep continues.
+
+This skips the learning scan (B16–B21) only because a session this short
+rarely holds one. A convention stated in a single message, or a technique
+found without a failed call, can still be missed: run `/retro --full` when
+the session held one. A fast-exit report is no previous retro for the
+repeat-run filter, so `--full` reads the whole session. `--full` and an
+answer word, in either order, as the only arguments run the Sweep
+(`/retro --full komplett`); with a problem description or a mode name,
+`--full` has no effect. Never take the fast exit in Spotlight, Outcome,
+Audit, Promote or Done mode, or in a Sweep that Done chains for gate 3. A
+fast-exit report is a reasoned no-op for Done gate 3.
+
 ## Phase 2: LLM Enrichment
 
 For each pre-pass candidate, validate against the conversational context. Add
@@ -113,17 +155,30 @@ inferential findings the pre-pass cannot catch — in **both** classes below.
   or a large rebuild from one isolated case — and the proportionate check did
   not run. Judge only by what was knowable then; a paragraph claiming the check
   is no evidence. Outcomes: performed, not needed, omitted (the only finding),
-  not assessable (one report line). Look for it in smooth sessions too. A
+  not assessable (one report line). Look for it in smooth sessions too (a fast exit skips Phase 2 whole). A
   pattern another signal already holds (A13, B5, B9, B12, B19) stays there.
   When the changed code is reachable, run the project's tests and one bounded
   probe against the property the change was meant to establish, in a copy and
   without network access or credentials; where they cannot run that way, skip
   them and say so (`friction-catalog.md` § Missed situational check).
+- **Skill over-specification (B23):** a loaded skill or rule prescribed a
+  procedure out of proportion to the work, and following it cost time, tokens
+  or quality, or the user had to tell the agent to skip it. Name the
+  instruction and the cost. Read the step's purpose first: a step that guarded
+  a risk present in this session is no finding.
+- **Brief gap (B24):** a subagent's brief lacked a path, constraint, stop
+  condition, result format or scope that the caller held. Judge it from the
+  subagent's transcript (clarifying turns, searches for known files, work
+  outside the scope), and route it to whatever wrote the brief. File it instead
+  of B13 for the subagent's search, and instead of B3 for a brief template that
+  lacks a field. For a dispatched subagent whose transcript is missing, write one line:
+  `B24 not assessable: <agent> — <missing transcript>`.
 
 ### Reusable-learning findings (scan even when nothing went wrong)
 
 The pre-pass is friction-only; these leave no error signal, so surface them here
-or they are lost. A clean session still owes these findings.
+or they are lost. A clean session still owes these findings; the fast exit in
+Phase 1b is the one bounded exception.
 
 - **Hard-won technique (B16):** a non-obvious command, flag, endpoint, or
   workflow the session figured out — even cleanly, first try — that is NOT in the
@@ -180,7 +235,7 @@ cross-session enrichment is optional.
 For Claude user-turn evidence within the authorized project:
 
 ```bash
-uv run ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/scan-cross-session.py --pattern="<fingerprint>" --project="<project-slug>"
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_PLUGIN_ROOT}/skills/retro" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/scan-cross-session.py --pattern="<fingerprint>" --project="<project-slug>"
 ```
 
 `--pattern` searches **user turns only** — mostly text the user typed, plus
@@ -242,9 +297,10 @@ It also reads only top-level transcripts, no subagent ones, looks back only
 output, not by any fingerprint you have in mind. Its silence is no more
 evidence than a `--pattern` zero.
 
-For an audit, three modes read the whole window (see the Schicht C section of
+For an audit, four modes read the whole window (see the Schicht C section of
 `friction-catalog.md`): `--user-correction-summary` (C1/C2),
-`--recurring-failures` (C1) and `--follow-up-sessions` (C5).
+`--recurring-failures` (C1), `--follow-up-sessions` (C5) and
+`--rule-tally <file>` (C7).
 
 ## Phase 4: Skill Discovery
 
@@ -254,7 +310,7 @@ catalogue. Opening the skills you expect by path is not this phase; if you do
 that instead, say so in a deviation line (Phase 10):
 
 ```bash
-uv run ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/find-org-skills.py
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_PLUGIN_ROOT}/skills/retro" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/find-org-skills.py
 ```
 
 Returns every skill in every configured marketplace — installed or not —
@@ -300,13 +356,16 @@ file, or a rule removed. Read three surfaces:
   repository's `AGENTS.md` or `CLAUDE.md`): a rule that a hook already
   enforces, a statement the session found wrong, a value copied from a config
   file, or a repository with no entry file that points to the procedure the
-  session needed. Their size costs context in every turn of every session.
+  session needed. Their size costs context in every turn of every session:
+  state each file's lines and bytes from
+  `PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_PLUGIN_ROOT}/skills/retro" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/steering-size.py --repo <repo>`.
 - **Tool output and errors.** A tool printed the same notice on every call,
   returned markup that the agent stripped by hand, or failed with a message
   that named no cause, so the agent drew a wrong conclusion.
 
 The report carries one line: `Phase 4b (harness): <n> findings` or
-`Phase 4b (harness): nothing — <surfaces read>`.
+`Phase 4b (harness): nothing — <surfaces read>`, followed on the same line by
+the steering sizes, e.g. `; steering: AGENTS.md 73 lines / 6,421 bytes`.
 
 ## Phase 4c: Documentation Lookup
 
@@ -391,6 +450,17 @@ For **skill-update** proposals, also include a **Skill instruction delta**:
   `${CLAUDE_PLUGIN_ROOT}/skills/retro/references/classification-heuristic.md` → "Instruction pruning").
 - **Why bounded:** what the edit does *not* touch.
 
+For an edit to a steering file that loads in every turn (the repository's root
+`AGENTS.md` or `CLAUDE.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`),
+write the whole proposed file to a scratch path and state the current size and
+the delta from
+`PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_PLUGIN_ROOT}/skills/retro" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/steering-size.py --repo <repo> --proposed <file>=<scratch file>`.
+A proposal that adds lines says why the content cannot live in a linked
+document or a skill
+(`${CLAUDE_PLUGIN_ROOT}/skills/retro/references/project-harness-inspection.md`
+→ "Size of the steering files"). The size is a report: it never withholds a
+proposal.
+
 Cite eval evidence only when an eval **already** covers the area (read, never a
 fabricated "without-skill / with-skill" comparison — retro runs one pass and does
 not re-execute tasks). Before listing a skill-update edit, read
@@ -411,6 +481,14 @@ For uncovered decisions, present concrete grouped proposals. Per item:
 ## Phase 9: Materialization
 
 Per destination, follow `${CLAUDE_PLUGIN_ROOT}/skills/retro/references/patch-workflow.md` and the destination-specific convention. **Patches go to source repos, never to cache.**
+
+For each new or adopted ADR, including inline records, check status and
+derive the expected files before editing. Write `**Touches:**` yourself.
+For an organizational decision that governs no file, explain why in
+`**No governed file:**` instead
+(see **ADR status** and **ADR anchors** in `references/destination-taxonomy.md`).
+Follow **Verify ADR anchors** in `references/patch-workflow.md` before
+delivery and again on the final revision before merge.
 
 For each created PR / file:
 - Use Conventional Commits format
@@ -436,7 +514,10 @@ what was searched, state, action (`documentation-lookup.md`). A report with no B
 states `B21: none` instead of the table. Gate 8 of Done mode reads either form.
 
 A B22 decision point that could not be assessed gets one line:
-`B22 not assessable: <decision point> — <missing evidence>`.
+`B22 not assessable: <decision point> — <missing evidence>`. A subagent
+whose transcript is missing gets
+`B24 not assessable: <agent> — <missing transcript>`. Both are stated
+coverage limits; Done mode gate 3 does not hold on them.
 
 Go through the phases of this mode before writing the report: each one ran as
 prescribed or gets one deviation line with its reason, e.g.
@@ -452,7 +533,7 @@ transcript (Promote and Done locate it here; none found → skip with a
 deviation line):
 
 ```bash
-uv run ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/detect-mechanical.py \
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_PLUGIN_ROOT}/skills/retro" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/detect-mechanical.py \
   --transcript-file <this session's transcript> --signals A1,A2 --since-command retro
 ```
 
@@ -534,6 +615,7 @@ Requires latency. Don't run within 24h of the session — most D signals (includ
 
 - Skip Phases 1 and 1b; Phase 2 runs over cross-session prose, and Phase 2b (trigger coverage) is exhaustive
 - **Phase 3c is the primary detection step:** ADR adherence, AGENTS.md rule compliance trends, coverage trends, skill-inventory drift
+- For an always-loaded instruction file, or a skill's `SKILL.md` or one reference file, `scan-cross-session.py --rule-tally <file>` (C7) counts per rule the sessions its keywords appear in; add `--project=<slug>` for a repository's `AGENTS.md`. Prose outside list items is not tallied. Read the keywords of a `never_applicable` rule before you report it: one that is example output, a notation or holds letter placeholders (`wXhY`, `vX.Y.Z`, `timeout N`) cannot occur literally, so ignore it. Report a rule as not measurable when no keyword is left. Each other `never_applicable` rule is a removal candidate for "Instruction pruning", not a removal; write the output to a temporary file, query it in the same session and delete it afterwards, since it lists every rule. Report applicable, followed and violated for each rule you judged, name the sessions you read, and leave the other rules unjudged
 - Output class is "architectural finding", not friction
 - Destinations skew toward `project-rule` (new ADR or AGENTS.md update) and `harness-artefact` (enforcement hook)
 - Cadence: monthly or quarterly. Tech-lead actor.
@@ -555,7 +637,7 @@ is confirmed. Full detail in `${CLAUDE_PLUGIN_ROOT}/skills/retro/references/prom
   (each with its `section_chars`), not a transcript:
 
   ```bash
-  uv run ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/scan-memory-inventory.py \
+  PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_PLUGIN_ROOT}/skills/retro" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_PLUGIN_ROOT}/skills/retro/scripts/scan-memory-inventory.py \
     --output-format json [--project=<slug>]
   ```
 
@@ -602,7 +684,7 @@ rejected (reason the user has seen) — each ✅ / ⏸ / ❌ with its evidence. 
 `${CLAUDE_PLUGIN_ROOT}/skills/retro/references/done-mode.md`.
 
 - Phases 1–3 are skipped (announce it) unless gate 3 finds no Sweep has run —
-  then run the Sweep in full first. Gate 8 runs Phase 2 for B21 alone on a report
+  then run the Sweep in full first, without the fast exit. Gate 8 runs Phase 2 for B21 alone on a report
   that holds neither a B21 table nor `B21: none`
 - Phase 8 checks existing authorization for every write the gate proposes: time entries in the
   project's configured system (read before writing to prevent duplicates),

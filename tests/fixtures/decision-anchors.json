@@ -1,0 +1,299 @@
+{
+  "jira": {
+    "source": "https://github.com/lufox-digital/jira-skill/tree/9d008ecb56b377c6df355b4511b717bd96f3e9b8",
+    "files": {
+      "AGENTS.md": {
+        "excerpts": {
+          "13": "**ADRs:** no separate directory. See the [output format ADRs](docs/ARCHITECTURE.md#output-format-decision-records) and [key design decisions](docs/ARCHITECTURE.md#key-design-decisions)."
+        }
+      },
+      "docs/ARCHITECTURE.md": {
+        "excerpts": {
+          "4": "# Architecture",
+          "42": "## Key Design Decisions\n\n- **Zero MCP overhead**: Scripts invoked via Bash, no tool descriptions loaded into context.",
+          "48": "## Output format decision records",
+          "52": "### ADR 1. Preserve existing search and export formats\n\n**Status:** Accepted.\n\n**Touches:** `skills/jira-communication/scripts/core/jira-search.py`",
+          "66": "### ADR 2. Keep full comment bodies available on the first read\n\n**Status:** Accepted.\n\n**Touches:** `skills/jira-communication/scripts/workflow/jira-comment.py`, `skills/jira-communication/scripts/core/jira-issue.py`, `skills/jira-communication/scripts/lib/render.py`",
+          "78": "### ADR 3. Keep full worklog entries for totals and detail questions\n\n**Status:** Accepted.\n\n**Touches:** `skills/jira-communication/scripts/core/jira-worklog.py`, `skills/jira-communication/scripts/utility/jira-worklog-query.py`",
+          "90": "### ADR 4. Retain the existing syntax validation output\n\n**Status:** Accepted.\n\n**Touches:** `skills/jira-syntax/scripts/validate-jira-syntax.sh`",
+          "102": "### ADR 5. Keep QA text self-contained\n\n**Status:** Accepted.\n\n**Touches:** `skills/jira-communication/scripts/core/jira-issue.py`, `skills/jira-communication/scripts/utility/jira-qa-gather.py`, `skills/jira-communication/scripts/lib/render.py`",
+          "116": "### ADR 6. Preserve the peer QA JSON field contract\n\n**Status:** Accepted.\n\n**Touches:** `skills/jira-communication/scripts/utility/jira-qa-gather.py`"
+        }
+      }
+    },
+    "plan": {
+      "records": [
+        {
+          "path": "docs/ARCHITECTURE.md",
+          "title": "ADR 1. Preserve existing search and export formats",
+          "files": [
+            "skills/jira-communication/scripts/core/jira-search.py"
+          ]
+        },
+        {
+          "path": "docs/ARCHITECTURE.md",
+          "title": "ADR 2. Keep full comment bodies available on the first read",
+          "files": [
+            "skills/jira-communication/scripts/workflow/jira-comment.py",
+            "skills/jira-communication/scripts/core/jira-issue.py",
+            "skills/jira-communication/scripts/lib/render.py"
+          ]
+        },
+        {
+          "path": "docs/ARCHITECTURE.md",
+          "title": "ADR 3. Keep full worklog entries for totals and detail questions",
+          "files": [
+            "skills/jira-communication/scripts/core/jira-worklog.py",
+            "skills/jira-communication/scripts/utility/jira-worklog-query.py"
+          ]
+        },
+        {
+          "path": "docs/ARCHITECTURE.md",
+          "title": "ADR 4. Retain the existing syntax validation output",
+          "files": [
+            "skills/jira-syntax/scripts/validate-jira-syntax.sh"
+          ]
+        },
+        {
+          "path": "docs/ARCHITECTURE.md",
+          "title": "ADR 5. Keep QA text self-contained",
+          "files": [
+            "skills/jira-communication/scripts/core/jira-issue.py",
+            "skills/jira-communication/scripts/lib/render.py",
+            "skills/jira-communication/scripts/utility/jira-qa-gather.py"
+          ]
+        },
+        {
+          "path": "docs/ARCHITECTURE.md",
+          "title": "ADR 6. Preserve the peer QA JSON field contract",
+          "files": [
+            "skills/jira-communication/scripts/utility/jira-qa-gather.py"
+          ]
+        }
+      ],
+      "controls": [
+        "skills/jira-communication/scripts/core/jira-attachment.py",
+        "skills/jira-communication/scripts/lib/changelog.py",
+        "skills/jira-communication/scripts/utility/jira-fields.py",
+        "skills/jira-communication/scripts/workflow/jira-board.py"
+      ]
+    }
+  },
+  "peer-qa-review": {
+    "source": "https://github.com/lufox-digital/peer-qa-review-skill/tree/80a21710509a550c48daa05dfa14f21b1aba0024",
+    "files": {
+      "AGENTS.md": {
+        "excerpts": {
+          "8": "**ADRs:** no separate directory. The architecture guide includes [ADR 1 on preserving the producer’s Stage 0 evidence format](docs/ARCHITECTURE.md#adr-1-pass-stage-0-evidence-through-in-the-producers-format)."
+        }
+      },
+      "docs/ARCHITECTURE.md": {
+        "excerpts": {
+          "4": "# Architecture",
+          "46": "## ADR 1. Pass Stage 0 evidence through in the producer's format\n\n**Status:** Accepted, 2026-12-02.\n\n**Touches:** `skills/peer-qa-review/scripts/qa-gather.sh`",
+          "58": "## Release flow"
+        }
+      }
+    },
+    "plan": {
+      "records": [
+        {
+          "path": "docs/ARCHITECTURE.md",
+          "title": "ADR 1. Pass Stage 0 evidence through in the producer's format",
+          "files": [
+            "skills/peer-qa-review/scripts/qa-gather.sh"
+          ]
+        }
+      ],
+      "controls": [
+        "skills/peer-qa-review/SKILL.md"
+      ]
+    }
+  },
+  "automated-assessment": {
+    "source": "https://github.com/lufox-digital/automated-assessment-skill/tree/a281b95e7883b26357bcb1c2156ae24bf3cf8d4d",
+    "files": {
+      "AGENTS.md": {
+        "excerpts": {
+          "10": "**ADRs:** no separate directory. The architecture guide records [key design decisions](docs/ARCHITECTURE.md#key-design-decisions), including [why the compact report lists one passing ID per line](docs/ARCHITECTURE.md#why-the-compact-view-emits-one-passing-id-per-line)."
+        }
+      },
+      "docs/ARCHITECTURE.md": {
+        "excerpts": {
+          "4": "# Architecture",
+          "39": "## Key Design Decisions\n\n- **Two-tier verification**: Mechanical checks catch deterministic issues; LLM reviews handle subjective quality assessments.",
+          "50": "### Why the compact view emits one passing ID per line\n\n**Status** Accepted in [PR #161](https://github.com/lufox-digital/automated-assessment-skill/pull/161).\n\n**Touches:**\n\n- `skills/automated-assessment/scripts/compact-report.jq`\n- `skills/automated-assessment/references/checkpoint-workflow.md`"
+        }
+      }
+    },
+    "plan": {
+      "records": [
+        {
+          "path": "docs/ARCHITECTURE.md",
+          "title": "Why the compact view emits one passing ID per line",
+          "files": [
+            "skills/automated-assessment/scripts/compact-report.jq",
+            "skills/automated-assessment/references/checkpoint-workflow.md"
+          ]
+        }
+      ],
+      "controls": [
+        "skills/automated-assessment/references/calibration.md",
+        "skills/automated-assessment/scripts/run-checkpoints.sh"
+      ]
+    }
+  },
+  "matrix": {
+    "source": "https://github.com/lufox-digital/matrix-skill/tree/13a76e5291e5e54c5c8a74ccb97b70c2bf418f16",
+    "files": {
+      "AGENTS.md": {
+        "excerpts": {
+          "9": "**ADRs:** no dedicated directory. The [design index](docs/specs/index.md#design) lists [ADR-001 on room-read selection](docs/specs/2026-12-02-room-read-selection.md) and [ADR-002 on individual bot events](docs/specs/2026-12-02-bot-event-grouping.md) alongside other specifications."
+        }
+      },
+      "docs/specs/index.md": {
+        "excerpts": {
+          "4": "# Specs",
+          "9": "## Design\n\n- [ADR-001 — Keep room-read selection explicit](2026-12-02-room-read-selection.md) covers time, thread and sender restrictions.\n- [ADR-002 — Retain individual bot events in room reads](2026-12-02-bot-event-grouping.md) covers reversible grouping and the cost of retrieving event IDs.\n\n- [Live room awareness for coding agents](2026-08-13-live-room-awareness.md) — A daemon that owns the E2EE store, streams decrypted room events to a JSONL log, and accepts send/react commands over a socket, so an agent can follow a room while it works."
+        }
+      },
+      "docs/specs/2026-12-02-room-read-selection.md": {
+        "excerpts": {
+          "1": "---\n# SPDX-License-Identifier: CC-BY-SA-4.0\n# SPDX-FileCopyrightText: Lufox Digital GmbH\ntype: design\ntitle: ADR-001 — Keep room-read selection explicit\ndescription: Evidence and reconsideration criteria for time, thread and sender selection.\nresource: https://github.com/netresearch/matrix-skill/tree/main/docs/specs/2026-12-02-room-read-selection.md\ntags: [matrix, e2ee, design, decision]\ntimestamp: 2026-12-02T00:00:00+01:00\n---\n\n# ADR-001 — Keep room-read selection explicit\n\n**Status:** Accepted\n\n**Date:** 2026-12-02\n\n**Touches:**\n\n- `skills/matrix-communication/scripts/matrix-read-e2ee.py`\n- `skills/matrix-communication/scripts/matrix-read.py`"
+        }
+      },
+      "docs/specs/2026-12-02-bot-event-grouping.md": {
+        "excerpts": {
+          "1": "---\n# SPDX-License-Identifier: CC-BY-SA-4.0\n# SPDX-FileCopyrightText: Lufox Digital GmbH\ntype: design\ntitle: ADR-002 — Retain individual bot events in room reads\ndescription: Measured cost of reversible grouping of repeated bot events.\nresource: https://github.com/netresearch/matrix-skill/tree/main/docs/specs/2026-12-02-bot-event-grouping.md\ntags: [matrix, e2ee, design, decision]\ntimestamp: 2026-12-02T00:00:00+01:00\n---\n\n# ADR-002 — Retain individual bot events in room reads\n\n**Status:** Accepted\n\n**Date:** 2026-12-02\n\n**Touches:**\n\n- `skills/matrix-communication/scripts/matrix-read-e2ee.py`\n- `skills/matrix-communication/scripts/matrix-read.py`"
+        }
+      }
+    },
+    "plan": {
+      "records": [
+        {
+          "path": "docs/specs/2026-12-02-room-read-selection.md",
+          "title": "ADR-001 — Keep room-read selection explicit",
+          "files": [
+            "skills/matrix-communication/scripts/matrix-read.py",
+            "skills/matrix-communication/scripts/matrix-read-e2ee.py"
+          ]
+        },
+        {
+          "path": "docs/specs/2026-12-02-bot-event-grouping.md",
+          "title": "ADR-002 — Retain individual bot events in room reads",
+          "files": [
+            "skills/matrix-communication/scripts/matrix-read.py",
+            "skills/matrix-communication/scripts/matrix-read-e2ee.py"
+          ]
+        }
+      ],
+      "controls": [
+        "skills/matrix-communication/scripts/matrix-create-room.py"
+      ]
+    }
+  },
+  "concourse-ci": {
+    "source": "https://github.com/lufox-digital/concourse-ci-skill/tree/87a0afced98868613b6c764efef62f1f48ef8d0a",
+    "files": {
+      "AGENTS.md": {
+        "excerpts": {
+          "6": "**ADRs:** yes — [docs/decisions/](docs/decisions/)\n\n[Selecting evidence from failed Concourse builds](docs/decisions/concourse-failure-evidence.md)"
+        }
+      },
+      "docs/decisions/concourse-failure-evidence.md": {
+        "excerpts": {
+          "4": "# Selecting evidence from failed Concourse builds\n\n**Status:** Accepted · 2026-12-02\n\n**Touches:** `skills/concourse-ci/references/best-practices.md`"
+        }
+      },
+      "docs/decisions/AGENTS.md": {
+        "excerpts": {
+          "4": "# Decision records"
+        }
+      }
+    },
+    "plan": {
+      "records": [
+        {
+          "path": "docs/decisions/concourse-failure-evidence.md",
+          "title": "Selecting evidence from failed Concourse builds",
+          "files": [
+            "skills/concourse-ci/references/best-practices.md"
+          ]
+        }
+      ],
+      "controls": [
+        "skills/concourse-ci/references/core-concepts.md"
+      ]
+    }
+  },
+  "typo3-testing": {
+    "source": "https://github.com/lufox-digital/typo3-testing-skill/tree/f2cd78155664c4769e6200a0320357a62d272155",
+    "files": {
+      "AGENTS.md": {
+        "excerpts": {
+          "8": "**ADRs:** yes — [docs/decisions/](docs/decisions/)\n\n[Selecting PHPUnit failure evidence](docs/decisions/phpunit-failure-evidence.md)"
+        }
+      },
+      "docs/decisions/phpunit-failure-evidence.md": {
+        "excerpts": {
+          "4": "# Selecting PHPUnit failure evidence\n\n**Status:** Accepted · 2026-12-02\n\n**Touches:** `skills/typo3-testing/assets/Build/Scripts/runTests.sh`,\n`skills/typo3-testing/references/ci-debugging.md`"
+        }
+      },
+      "docs/decisions/AGENTS.md": {
+        "excerpts": {
+          "4": "# Decision records"
+        }
+      }
+    },
+    "plan": {
+      "records": [
+        {
+          "path": "docs/decisions/phpunit-failure-evidence.md",
+          "title": "Selecting PHPUnit failure evidence",
+          "files": [
+            "skills/typo3-testing/assets/Build/Scripts/runTests.sh",
+            "skills/typo3-testing/references/ci-debugging.md"
+          ]
+        }
+      ],
+      "controls": [
+        "skills/typo3-testing/references/accessibility-testing.md"
+      ]
+    }
+  },
+  "github-project": {
+    "source": "https://github.com/lufox-digital/github-project-skill/tree/e7dc81fc73b4443202e4fba400d34dbcf58e6a3f",
+    "files": {
+      "AGENTS.md": {
+        "excerpts": {
+          "8": "**ADRs:** yes — [docs/adr/](docs/adr/)\n\n[ADR-001: Paginated GraphQL and jq for review-thread evidence](docs/adr/ADR-001-review-thread-output.md)"
+        }
+      },
+      "docs/adr/ADR-001-review-thread-output.md": {
+        "excerpts": {
+          "4": "# ADR-001: Keep paginated GraphQL and jq for review-thread evidence\n\n**Status:** Accepted\n\n**Date:** 2026-12-02\n\n**Touches:** `skills/github-project/references/security-config.md`,\n`skills/github-project/references/auto-merge-guide.md`"
+        }
+      },
+      "docs/adr/AGENTS.md": {
+        "excerpts": {
+          "4": "# Decision records"
+        }
+      }
+    },
+    "plan": {
+      "records": [
+        {
+          "path": "docs/adr/ADR-001-review-thread-output.md",
+          "title": "ADR-001: Keep paginated GraphQL and jq for review-thread evidence",
+          "files": [
+            "skills/github-project/references/security-config.md",
+            "skills/github-project/references/auto-merge-guide.md"
+          ]
+        }
+      ],
+      "controls": [
+        "skills/github-project/references/actionlint-guide.md"
+      ]
+    }
+  }
+}

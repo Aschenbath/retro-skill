@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """Tests for how skills/retro/scripts/derive-session-scope.py finds repositories.
 
@@ -34,6 +34,7 @@ SCRIPT = (
 
 def _load():
     spec = importlib.util.spec_from_file_location("derive_session_scope", SCRIPT)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

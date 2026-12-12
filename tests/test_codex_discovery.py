@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 """Native Codex inventory: active versions, standalone skills and coverage."""
 
 import importlib.util
@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location(
     "codex_discovery", ROOT / "skills/retro/scripts/find-org-skills.py"
 )
+assert SPEC is not None and SPEC.loader is not None
 discovery = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(discovery)
 

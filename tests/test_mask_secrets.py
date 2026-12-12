@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """Tests for skills/retro/scripts/mask-secrets.py and the fields it guards (#140).
 
@@ -24,6 +24,7 @@ SCRIPTS = REPO_ROOT / "skills" / "retro" / "scripts"
 
 def _load(name: str, file: str):
     spec = importlib.util.spec_from_file_location(name, SCRIPTS / file)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -110,6 +111,11 @@ NEGATIVES = [
     "AIzaShort is no key",
     "AWS_SECRET_ACCESS_KEY=$SECRET",
     "https://example.org:8443/path@x",
+    "https://example.org:$PORT/path@x and http://localhost:{port}/@vite/client",
+    "http://h:<port>/@x and http://[::1]:5173/@vite/client",
+    "http://h:8080?next=/a@b and [a](http://h:8080),[x](https://npmjs.com/@s/x)",
+    # Longer than the bound that keeps the pattern linear.
+    "redis://:" + "a/" * 101 + "@host",
     "the hf_ prefix and sk_live_ alone are no keys",
     "X-API-Key header missing, Cookie header missing",
     "curl -H 'X-API-Key: $KEY' -H 'Cookie: $C' https://example.org/?token=$T",
@@ -230,6 +236,32 @@ class AlternativesTest(unittest.TestCase):
         self.assertEqual(
             ms.mask("https://user:p@" + "ss9x@host/"), "https://[REDACTED]@host/"
         )
+
+    def test_a_raw_slash_in_a_url_password_is_masked(self):
+        for text, expected in (
+            ("postgres://app:S3" + "cr/tPw99@db/x", "postgres://[REDACTED]@db/x"),
+            ("redis://:a/b@" + "c+d/e==@host:6379", "redis://[REDACTED]@host:6379"),
+            # Without a user part, digits before the slash are no port.
+            ("redis://:12/a" + "b@host:6379", "redis://[REDACTED]@host:6379"),
+            # A token another pattern masked inside the password.
+            (
+                "postgres://app:ab/gh" + "p_" + "Ab1" * 12 + "/tail@db",
+                "postgres://[REDACTED]@db",
+            ),
+            # A value another pattern masks is not cut at its `@`.
+            (
+                "http://[::1]:8080/?pass" + "word=p@ss9",
+                "http://[::1]:8080/?password=[REDACTED]",
+            ),
+            (
+                "redis://:a/b@h/?pass" + "word=p@ss9",
+                "redis://[REDACTED]@h/?password=[REDACTED]",
+            ),
+            # The slash of a path is not searched when the userinfo ended before it.
+            ("https://u:" + "pw77@host/a@b", "https://[REDACTED]@host/a@b"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(ms.mask(text), expected)
 
     def test_vendor_api_key_headers_and_key_query_are_masked(self):
         # Header names other than `X-API-Key`, and Redmine's `?key=`, shipped
@@ -468,6 +500,59 @@ class DetectMechanicalFieldsTest(unittest.TestCase):
         dumped = json.dumps(findings)
         self.assertNotIn("iosfodnn", dumped)
         self.assertIn("[redacted]", dumped)
+
+    def test_retry_call_is_masked_from_the_raw_command(self):
+        # In JSON text the quote before the value is escaped, and the mask
+        # then kept the secret: `API_TOKEN=[REDACTED]"s3cr3t…`.
+        cmd = 'export API_TOKEN="s3cr3tvalue1234567"; gh pr view 7'
+        tool_uses = [(i * 2, "Bash", {"command": cmd}, "", False) for i in range(3)]
+        findings = dm.signal_retry_clusters(tool_uses)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertNotIn("s3cr3tvalue", json.dumps(findings))
+        self.assertIn("[REDACTED]", findings[0]["call"])
+
+    def test_retry_call_is_masked_in_a_nested_argument(self):
+        # repr() escapes a single quote in a string holding both kinds, and the
+        # mask then kept the secret: `API_TOKEN=[REDACTED]'s3cr3t…\'`.
+        inp = {"args": ["API_TOKEN='s3cr3tvalue1234567' \"q\""]}
+        tool_uses = [(i * 2, "mcp__x__run", inp, "", False) for i in range(3)]
+        findings = dm.signal_retry_clusters(tool_uses)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertNotIn("s3cr3tvalue", json.dumps(findings))
+
+    def test_retry_call_masks_an_authorization_argument(self):
+        # The header mask needs a colon; `k=v` hid the header from it.
+        bearer = {"Authorization": "Bearer abcdefghijklmnopqrstuvwxyz0123"}
+        for inp in (bearer, {"headers": bearer}, {"auth": {"password": "pw-1234567"}}):
+            with self.subTest(inp=inp):
+                uses = [(i * 2, "mcp__x__y", inp, "", False) for i in range(3)]
+                findings = dm.signal_retry_clusters(uses)
+                self.assertEqual(len(findings), 1, findings)
+                dumped = json.dumps(findings)
+                self.assertNotIn("abcdefghij", dumped)
+                self.assertNotIn("pw-1234567", dumped)
+
+    def test_retry_call_hides_a_whole_masked_value(self):
+        # The mask stops at a space and covers one credential per hit; the
+        # finding hides the whole value instead.
+        cases = (
+            {"password": "horse battery staple"},
+            {"auth": {"password": "horse battery staple"}},
+            {"args": ["password=horse battery staple"]},
+            {"password": ["horse", "battery", "staple"]},
+            {"Cookie": "api_token=tok-abcdef123456; session=horse battery staple"},
+        )
+        bash = {
+            "command": "curl --data 'password=horse battery staple' https://x.invalid"
+        }
+        for name, inp in [("mcp__x__y", c) for c in cases] + [("Bash", bash)]:
+            with self.subTest(inp=inp):
+                uses = [(i * 2, name, inp, "", False) for i in range(3)]
+                findings = dm.signal_retry_clusters(uses)
+                self.assertEqual(len(findings), 1, findings)
+                dumped = json.dumps(findings)
+                self.assertNotIn("battery", dumped)
+                self.assertNotIn("tok-abcdef", dumped)
 
     def test_permission_prefix_is_masked(self):
         tool_uses = [

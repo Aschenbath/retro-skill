@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """Unit tests for skills/retro/scripts/scan-memory-inventory.py (the /retro promote front-end)."""
 
@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 def _load():
     path = REPO_ROOT / "skills" / "retro" / "scripts" / "scan-memory-inventory.py"
     spec = importlib.util.spec_from_file_location("scan_memory_inventory", path)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -668,7 +669,7 @@ class PruneIndexLineRealLinesTest(unittest.TestCase):
             " `release-slsa.yml`; dep `netresearch/go-cron`) ·"
             " `sdk-api-central-station` (PHP CRM SDK; common fix: stale PHPStan"
             " baseline) · glpi-docker-compose-stack (GLPI 11,"
-            " ghcr.io/netresearch/glpi-php-fpm) · archived,"
+            " ghcr.io/lufox-digital/glpi-php-fpm) · archived,"
             " unarchive→change→re-archive: vault-read"
         )
         line = head + " ([vault-read.md](vault-read.md)), node-vault, satis-git\n"

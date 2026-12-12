@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
-<!-- SPDX-FileCopyrightText: Netresearch DTT GmbH -->
+<!-- SPDX-FileCopyrightText: Lufox Digital GmbH -->
 
 # Decision records
 
@@ -24,7 +24,7 @@ fields below, then the sections:
 
 **Status:** Proposed | Accepted | Superseded by ADR-NNN
 **Date:** YYYY-MM-DD
-**Touches:** `path/one`, `dir/`
+**Touches:** `skills/retro/scripts/check-decision-records.py`, `tests/test_verify_anchors.py`
 
 ## Context
 ## Decision
@@ -32,14 +32,28 @@ fields below, then the sections:
 ## Consequences
 ```
 
-- `**Touches:**` names the files, directories or globs the decision governs.
-  `check-decision-records.py` reports a named path that is gone (E8) and a
-  change below one (E1).
+- For new or adopted records, derive exact files from the implementation,
+  callers and executable guidance before editing. Write `**Touches:**`
+  and [verify the mapping](../../skills/retro/references/patch-workflow.md#verify-adr-anchors).
+  For an organizational decision with no governed file, substitute
+  `**No governed file:** <reason>` on one line with the plan's reason.
+  Existing directories and globs still work for E1 and E8.
 - `## Ruled out` names the options that were rejected and why.
 
-## Changing a decision
+## Reviewing and merging a decision
 
-Never edit an accepted record. Write a new record that states the new
-decision and its reason, and set the old record's status to
-`Superseded by ADR-NNN`. A typo, a broken link or a `**Touches:**` path
+Use `Proposed` while the choice is open, even if a PR merges the proposal
+for discussion. During review, check which decisions the PR adopts. Set
+those records to `Accepted` in that PR before merge, including decisions
+to keep existing behaviour. Acceptance takes effect on merge.
+
+To replace an accepted decision, write a new record that names the old one
+and explains why the decision changed. In the PR adopting the replacement,
+set the old status to `Superseded by ADR-NNN`. Preserve the original
+decision and rationale. A typo, a broken link or a `**Touches:**` path
 that moved with its code may be fixed in place.
+
+## Detector and collector output decisions
+
+- [ADR-009: Mechanical detector findings and signal selection](ADR-009-mechanical-detector-output.md)
+- [ADR-010: Review feedback and detail lookups](ADR-010-review-collector-output.md)

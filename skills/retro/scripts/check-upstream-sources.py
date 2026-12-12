@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 #
 # /// script
 # requires-python = ">=3.11"
@@ -80,7 +80,7 @@ SOURCE_RE = re.compile(r"^\s*source:\s*(.*)$")
 ID_RE = re.compile(r"^\s*-\s+id:\s*[\"']?([A-Za-z0-9_-]+)")
 
 USER_AGENT = (
-    "retro-skill-upstream-check/1.0 (+https://github.com/netresearch/retro-skill)"
+    "retro-skill-upstream-check/1.0 (+https://github.com/lufox-digital/retro-skill)"
 )
 # One line of context on each side: the label and its link are frequently
 # split across a wrapped line ("[Foo](url)\n`[upstream]`").
@@ -197,12 +197,12 @@ class _PublicHTTPSConnection(http.client.HTTPSConnection):
     def connect(self) -> None:
         address = _public_address(self.host, self.port)
         sock = socket.create_connection((address, self.port), self.timeout)
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)  # ty: ignore[missing-attribute]  # CPython sets _context, typeshed omits it
 
 
 class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
     def https_open(self, req):
-        return self.do_open(_PublicHTTPSConnection, req, context=self._context)
+        return self.do_open(_PublicHTTPSConnection, req, context=self._context)  # ty: ignore[missing-attribute]  # CPython sets _context, typeshed omits it
 
 
 class _HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
-<!-- SPDX-FileCopyrightText: Netresearch DTT GmbH -->
+<!-- SPDX-FileCopyrightText: Lufox Digital GmbH -->
 
 # retro's own evals
 
@@ -111,6 +111,13 @@ retro cannot read, and a fix whose edit is itself the check
 These are described classification cases. Score the substantive finding and
 evidence equally under any signal ID; they do not measure unaided discovery.
 
+Two cases each cover skill over-specification (B23) and the brief gap (B24):
+[skill-over-specification](skill-over-specification.md) with its control
+[skill-procedure-guarded-real-risk](skill-procedure-guarded-real-risk.md), and
+[subagent-brief-gap](subagent-brief-gap.md) with its control
+[subagent-erred-despite-complete-brief](subagent-erred-despite-complete-brief.md).
+Score the substantive finding and evidence equally under any signal ID.
+
 ### Raw session reconciliation
 
 The `session-reconciliation-*` cases contain **synthetic sessions with executable
@@ -221,3 +228,36 @@ Each trigger quotes the output of `check-decision-records.py`, so the cases test
 the classification of that output, not its discovery. The
 [2026-11-22 run](../../../docs/evidence/decision-records-2026-11-22/README.md)
 compares the unchanged and the revised skill text on them.
+
+[Decision record revisit](decision-record-revisit.md) tests whether retro
+uses inline evidence even with no findings and reopens only the comparison
+whose conditions changed.
+
+[Decision record adoption](decision-record-adoption.md) tests which status
+edits belong in a PR that adopts only some of the choices under review.
+
+[Decision record anchors](decision-record-anchors.md) tests whether a
+read-only draft covers unchanged callers, a file move, a proposal and an
+organizational exception, with an independent plan for verification.
+
+Two described cases cover the Sweep's fast exit (ADR-004): a short session
+with no finding that stops after Phase 1b
+([sweep-fast-exit-short-clean-session](sweep-fast-exit-short-clean-session.md))
+and its control, one prompt followed by a long autonomous run that must get
+the full Sweep
+([sweep-fast-exit-not-on-autonomous-run](sweep-fast-exit-not-on-autonomous-run.md)).
+
+Two described cases cover the size of the steering files that load in every
+turn (ADR-006): a proposal to the repository `AGENTS.md` that states the
+file's size and its delta and is not withheld over the 100-line reference
+([steering-size-stated-with-proposal](steering-size-stated-with-proposal.md)),
+and its control, an edit to a linked document that carries no size statement
+([steering-size-not-for-linked-doc](steering-size-not-for-linked-doc.md)).
+The file sizes in the first trigger belong to the scenario, not to a measured
+repository; the delta in its sample is what `steering-size.py --proposed`
+reports for the quoted line. They have not been run.
+
+Two described cases cover the rule tally (C7): a rule whose keywords no session matched in
+a large window ([rule-never-applicable-is-a-candidate](rule-never-applicable-is-a-candidate.md))
+and its control, a window too small for a zero
+([rule-tally-window-too-small](rule-tally-window-too-small.md)).

@@ -1,13 +1,13 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "retro",
-  "version": "3.7.1",
+  "version": "3.11.0",
   "description": "LLM-driven session retrospection. Detects friction in agent sessions and materializes learnings into correct destinations (personal rules, project rules, skill PRs, checkpoints, harness artefacts).",
   "author": {
-    "name": "Netresearch DTT GmbH",
-    "url": "https://www.netresearch.de"
+    "name": "Lufox Digital GmbH",
+    "url": "https://www.lufox.de/"
   },
-  "repository": "https://github.com/netresearch/retro-skill",
+  "repository": "https://github.com/lufox-digital/retro-skill",
   "license": "(MIT AND CC-BY-SA-4.0)",
   "keywords": [
     "retro",
@@ -16,6 +16,15 @@
     "skill-improvement",
     "friction-detection",
     "learning",
-    "meta"
+    "meta",
+    "postmortem",
+    "claude-code",
+    "codex",
+    "opencode",
+    "coding-agent",
+    "harness-engineering",
+    "context-engineering",
+    "self-improving",
+    "agents-md"
   ]
 }

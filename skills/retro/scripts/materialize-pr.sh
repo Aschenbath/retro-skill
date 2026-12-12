@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 #
 # materialize-pr.sh — the repeatable halves of a promote materialization.
 #
@@ -23,16 +23,34 @@
 #       not the provenance line of the PR body template (patch-workflow.md) -
 #       the line elsewhere, or an issue link to the repo, does not count - or
 #       when a named evals.json adds or tightens an eval that carries no
-#       `samples` (check-eval-samples.py). Then stages and commits
-#       ONLY the named files (never -A; other staged changes stay out of the
-#       commit), signed (-S --signoff, message = title), pushes -u, opens the PR for that branch (--head) with
-#       --body-file as a draft (--draft), prints the PR URL.
+#       `samples` (check-eval-samples.py). Then stages ONLY the named files
+#       (never -A). When the worktree has a .pre-commit-config.yaml, runs the
+#       target repository's pre-commit hooks on those files - by itself
+#       only for a github.com/lufox-digital/* origin, elsewhere (an SSH host
+#       alias included) with MATERIALIZE_PR_HOOKS=1
+#       (MATERIALIZE_PR_HOOKS=0 turns it off) - (pre-commit, or
+#       `uv tool run pre-commit` when it is not installed) and keeps what
+#       the fixer hooks changed; a hook that still fails does not stop the
+#       PR, its output (credentials masked with mask-secrets.py) is
+#       appended to the PR body under "## Pre-commit hooks". A pre-commit
+#       git hook installed in the clone still runs at the commit (never
+#       --no-verify), and its failure stops the script before the push. Then commits ONLY the named files (other staged changes stay
+#       out of the commit), signed (-S --signoff, message = title). With
+#       MATERIALIZE_PR_ADR_PLAN (absolute JSON path outside the worktree),
+#       checks the committed ADR anchors before pushing. A failed check
+#       leaves the commit local for correction (plan-only recovery in
+#       patch-workflow.md). On success, pushes and sets upstream tracking,
+#       opens the PR for that branch (--head) with --body-file as a
+#       draft (--draft), prints the PR URL.
 #
 # Exit: 0 ok; 2 unknown command, no file named, body file not found, body
 # without the provenance line or an eval refused; 1 a missing positional
 # argument; a failing git or gh command ends the script with that command's
 # status. Never force-pushes, never merges.
 set -euo pipefail
+
+# A git hook exports these; they outrank `git -C`.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 
 die() { printf 'materialize-pr: %s\n' "$1" >&2; exit 2; }
 
@@ -50,12 +68,18 @@ start)
     name=$(basename "${branch//\//-}")
     # Bare layout: worktrees live inside the project dir, next to .bare.
     if [[ -d "$repo/.bare" ]]; then wt="$repo/$name"; else wt="$repo/../$name"; fi
-    wt=$(uv run --no-project --python '>=3.11' python -c "import os,sys; print(os.path.abspath(sys.argv[1]))" "$wt")
+    # A system interpreter, found from this script's directory: `uv run` would
+    # take the .venv of the working directory or a parent, or the one
+    # VIRTUAL_ENV names, and run its interpreter (CWE-427).
+    py=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "$(dirname "$0")" ">=3.11")
+    wt=$("$py" -I -c "import os,sys; print(os.path.abspath(sys.argv[1]))" "$wt")
     git -C "$gitdir" worktree add -b "$branch" "$wt" "origin/$default" >/dev/null
     printf '%s\n' "$wt"
     ;;
 finish)
     wt="${1:?worktree-dir}"; title="${2:?title}"; body="${3:?body-file}"; shift 3
+    # Keep the independent plan path out of target hooks and gh.
+    export -n MATERIALIZE_PR_ADR_PLAN
     [[ $# -ge 1 ]] || die "name at least one file to stage (never -A)"
     [[ -f "$body" ]] || die "body file not found: $body"
     # A maintainer of the target repo cannot tell what `/retro` is; the PR
@@ -64,22 +88,116 @@ finish)
     # CR is stripped first: awk counts a lone `\r` as a field, so a body
     # written with CRLF line ends would read its blank line as the first one.
     provenance=$(awk '{sub(/\r$/, "")} /^## Came from[[:space:]]*$/ {f = 1; next} f && NF {print; exit}' "$body")
-    [[ "$provenance" == 'Opened by a [netresearch/retro-skill](https://github.com/netresearch/retro-skill)'* ]] \
-        || die "body file lacks the provenance line naming netresearch/retro-skill as the first line under '## Came from' (patch-workflow.md, PR body template)"
+    [[ "$provenance" == 'Opened by a [lufox-digital/retro-skill](https://github.com/lufox-digital/retro-skill)'* ]] \
+        || die "body file lacks the provenance line naming lufox-digital/retro-skill as the first line under '## Came from' (patch-workflow.md, PR body template)"
     branch=$(git -C "$wt" rev-parse --abbrev-ref HEAD)
     # An eval retro adds or tightens must carry samples, or the fleet's eval
     # gate has nothing to grade it against (retro-skill#92). Runs before any
     # git write, so a refusal leaves the worktree untouched.
-    uv run "$(dirname "$0")/check-eval-samples.py" --repo "$wt" -- "$@" \
+    # A system interpreter, as in `start`; --python stands before the script.
+    py=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "$(dirname "$0")" ">=3.11")
+    if [[ ${MATERIALIZE_PR_ADR_PLAN+x} ]]; then
+        temp_root=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
+        snapshot=$(mktemp -d "$temp_root/retro-adr.XXXXXXXX")
+        trap 'rm -rf -- "$snapshot"' EXIT
+        # Freeze expectations before any fixer runs, outside the checked tree.
+        worktree_root=$(git -C "$wt" rev-parse --show-toplevel)
+        "$py" -I -c '
+from pathlib import Path
+import shutil, sys
+plan, root, target = map(Path, sys.argv[1:])
+root = root.resolve()
+if target.resolve().is_relative_to(root):
+    sys.exit("materialize-pr: set TMPDIR outside the worktree")
+if not plan.is_absolute() or not plan.is_file() or plan.resolve().is_relative_to(root):
+    sys.exit("materialize-pr: expected an absolute ADR plan file outside the worktree")
+shutil.copyfile(plan, target)
+' "$MATERIALIZE_PR_ADR_PLAN" "$worktree_root" "$snapshot/plan.json"
+    fi
+    env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$py" "$(dirname "$0")/check-eval-samples.py" --repo "$wt" -- "$@" \
         || die "eval(s) added or tightened without samples - see above"
     git -C "$wt" add -- "$@"
+    # The target repository's own hooks, so a contributor sees a lint failure
+    # in the PR body instead of first in CI. Fixer hooks (ruff --fix,
+    # ruff-format, whitespace) rewrite files on the first run; the second run
+    # reports what they could not fix. A failure never stops the PR: the
+    # retro run is a contribution, and a barrier here would lose it.
+    # pre-commit fetches and runs the code the config names, so it runs by
+    # itself only for a target of our own organisation; for any other
+    # target MATERIALIZE_PR_HOOKS=1 is the user's explicit opt-in.
+    origin_url=$(git -C "$wt" remote get-url origin)
+    # owner/repo from the last two path segments, for `gh --repo` and the notice.
+    repo_slug=$(printf '%s\n' "$origin_url" | sed -E 's#/+$##; s#\.git$##; s#^.*[:/]([^/:]+/[^/:]+)$#\1#')
+    # Trusted only with the host checked too: a path ending in netresearch/x
+    # on another host, or an SSH alias that may point anywhere, needs the opt-in.
+    trusted='^(https://github\.com/|ssh://git@github\.com/|git@github\.com:)lufox-digital/[A-Za-z0-9._-]+/?$'
+    run_hooks=${MATERIALIZE_PR_HOOKS:-}
+    if [[ -z "$run_hooks" ]]; then
+        if [[ "$origin_url" =~ $trusted ]]; then run_hooks=1; else run_hooks=0; fi
+    fi
+    if [[ -f "$wt/.pre-commit-config.yaml" && "$run_hooks" != 1 ]]; then
+        printf 'materialize-pr: pre-commit hooks not run for %s; set MATERIALIZE_PR_HOOKS=1 to run them\n' "$repo_slug" >&2
+    fi
+    if [[ -f "$wt/.pre-commit-config.yaml" && "$run_hooks" == 1 ]]; then
+        if command -v pre-commit >/dev/null 2>&1; then
+            precommit=(pre-commit)
+        else
+            precommit=(uv tool run pre-commit)
+        fi
+        if ! (cd "$wt" && "${precommit[@]}" run --files "$@") >/dev/null 2>&1 \
+            && ! hook_output=$(cd "$wt" && "${precommit[@]}" run --files "$@" 2>&1); then
+            printf 'materialize-pr: pre-commit hooks still fail; their output goes into the PR body\n' >&2
+            # In the worktree's git dir: never committed, removed with the worktree.
+            report="$(git -C "$wt" rev-parse --absolute-git-dir)/retro-pr-body.md"
+            # The body is published: mask credentials in the whole output first,
+            # then cut it, so a cut cannot leave the head of a token in clear.
+            if ! masked=$(printf '%s\n' "$hook_output" | "$py" -I -c 'import importlib.util as u, sys; s = u.spec_from_file_location("mask_secrets", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m); sys.stdout.write(m.mask(sys.stdin.read()))' "$(dirname "$0")/mask-secrets.py"); then
+                masked='(hook output withheld: masking it failed)'
+            fi
+            {
+                cat "$body"
+                printf '\n## Pre-commit hooks\n\n'
+                # shellcheck disable=SC2016 # literal backticks: Markdown code span
+                printf '`pre-commit run --files` still fails after the fixer hooks ran; CI is likely to fail the same way. Last 150 lines of its output:\n\n'
+                printf '````text\n'
+                printf '%s\n' "$masked" | tail -n 150
+                printf '````\n'
+            } > "$report"
+            body="$report"
+        fi
+    fi
     # The pathspec limits the commit to the named files: anything else that
     # was already staged in the worktree stays out of it.
     git -C "$wt" commit -S --signoff -m "$title" -- "$@"
-    git -C "$wt" push -u origin "$branch"
+    if [[ ${MATERIALIZE_PR_ADR_PLAN+x} ]]; then
+        # A checkout (even from a private index) can apply smudge filters.
+        revision=$(git -C "$wt" rev-parse HEAD)
+        scripts=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
+        (cd -- "$snapshot" && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$py" \
+            "$scripts/snapshot-commit.py" "$worktree_root" "$revision") \
+            || die "cannot snapshot $revision for ADR verification; commit left local"
+        env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$py" "$(dirname "$0")/check-decision-records.py" \
+            --repo "$snapshot/tree" --verify-anchors "$snapshot/plan.json" --output-format text >&2 \
+            || die "ADR anchor verification failed for $revision; commit left local"
+        ref="refs/heads/$branch"
+        [[ $(git -C "$wt" rev-parse "$ref") == "$revision" ]] \
+            || die "branch changed during ADR verification"
+        # A writer can still advance the branch before push resolves its source.
+        # A raw object ID has no local branch for push -u to configure.
+        git -C "$wt" push origin "$revision:$ref"
+        # A single-branch clone may fetch only main, with no tracking ref here.
+        git -C "$wt" config --local --replace-all "branch.$branch.remote" origin
+        git -C "$wt" config --local --replace-all "branch.$branch.merge" "$ref"
+        [[ $(git -C "$wt" rev-parse "$ref") == "$revision" ]] \
+            || die "local branch changed during push; draft not opened"
+        remote_head=$(git -C "$wt" ls-remote --refs origin "$ref")
+        [[ "$remote_head" == "$revision"$'\t'"$ref" ]] \
+            || die "remote branch changed after push; draft not opened"
+    else
+        git -C "$wt" push -u origin "$branch"
+    fi
     # From the worktree, and with --head: gh otherwise takes the head branch
     # and its gh-merge-base (the PR's base) from the caller's checkout.
-    repo_slug=$(git -C "$wt" remote get-url origin | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')
     body=$(cd "$(dirname "$body")" && pwd)/$(basename "$body")
     # A draft: leaving draft summons reviewers, and that is the user's call.
     (cd "$wt" && gh pr create --draft --title "$title" --body-file "$body" --head "$branch" --repo "$repo_slug")

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """Usage is evidence, with missing values and overlapping work kept explicit."""
 
@@ -19,6 +19,7 @@ SCRIPT = ROOT / "skills/retro/scripts/collect-session-metrics.py"
 
 def load():
     spec = importlib.util.spec_from_file_location("collect_session_metrics", SCRIPT)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

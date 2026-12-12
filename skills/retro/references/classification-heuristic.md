@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
-<!-- SPDX-FileCopyrightText: Netresearch DTT GmbH -->
+<!-- SPDX-FileCopyrightText: Lufox Digital GmbH -->
 
 # Classification Heuristic
 
@@ -65,14 +65,23 @@ failure; a hypothesis remains a hypothesis. A justified no-op is valid.
 | **B20** maintainer request | `project-rule` (the repository's `AGENTS.md`) | `skill-update` (a convention the team applies across repositories) |
 | **B21** dug-out knowledge | `canonical-source`, team record: the record kind from Axis 0, after Phase 4c searched it | A link from the reader's starting point when Phase 4c says `found-unreachable` (never a new page) / no doc write when it says `found-correct` (then it was B13) / `skill-update` for the agent-specific delta only, never the fact |
 | **B22** missed situational check | The cause in the agent system, found first: `skill-update` to the skill that owned the work (discovered, not assumed), naming the warning sign and its check, with an eval stub of held-out variants and a small-fix control | `harness-artefact` (the counter-probe or covering test could not be run) / `project-rule` (the decision record was not reachable from the repo) / a clarification of the smallest-change rule that was read too narrowly, in the file that states it (`skill-update`, `project-rule` or `personal-rule`); never a general "consider the architecture" line |
+| **B23** skill over-specification | `skill-update` to the skill that prescribed the procedure: narrow its trigger condition, or remove the step (*Instruction pruning*) | `personal-rule` / `project-rule` when the rule lives there; no change when the step guarded a risk present in the session |
+| **B24** brief gap | `skill-update` to the skill or workflow script whose template produced the brief: add the missing field | `personal-rule` (briefs written by hand) / `project-rule` in addition to the template fix, never instead of it (a repository fact every brief needs, e.g. the test command) |
 | **C1** same friction again | `skill-update` (existing memory not enough) | `harness-artefact` (enforcement) |
 | **C2** cross-project pattern | `skill-update` (promote from feedback files) | `new-skill` |
 | **C3** memory drift | `skill-update` (skill should reference memory; also the signal `/retro promote` emits per stock memory file) | `project-rule`/`personal-rule` (LLM picks from `current_location` + content) |
 | **C4** skill update ineffective | `skill-update` (previous fix was wrong) | — |
+| **C5** follow-up-fix session | Read why the earlier output broke: `skill-update` to the skill that owns the check which would have caught it | `harness-artefact` (that check, as a hook or CI gate); no finding when the cause lies outside the earlier session (a later requirement) |
 | **C6** written rule violated repeatedly | `harness-artefact` (hook/checkpoint that makes the violation impossible) — but where the finding says `gate_observed: true` the artefact exists, and the route is `skill-update` against the detector or the gate, never a second gate | never another prose rule — that is what already failed |
-| **E1** decision record crossed | `harness-artefact` in that repository: a CI check of the change against the records on the target branch, with `agent-harness-skill` as owner, when the record was reachable and the change still crossed it unknowingly | `project-rule` linking the record from `AGENTS.md` when the session could not reach it / a new record that supersedes the old one when the change was deliberate and its reason is stated (an accepted record is never edited) / no finding when the change agrees with the decision |
+| **C7** rule never applicable | No change by itself: a candidate for *Instruction pruning*, reported as open without a covering location or a comparison | removal of the rule by the owner of its file: `personal-rule` / `project-rule` / `skill-update` |
+| **E1** decision record crossed | `harness-artefact` in that repository: a CI check of the change against the records on the target branch, with `agent-harness-skill` as owner, when the record was reachable and the change still crossed it unknowingly | `project-rule` linking the record from `AGENTS.md` when the session could not reach it / for a deliberate change with a stated reason, write a new record and update the old status on adoption (see below) / no finding when the change agrees with the decision |
 | **E7** decision-record policy undefined | `project-rule`: propose the declaration line for the root `AGENTS.md` and name the project owner, who decides yes or no; retro never picks a place for the decisions | `harness-artefact` (a check that fails on a missing declaration) when a declaration existed and was lost |
-| **E8** decision anchor gone | `project-rule`: a corrected `**Touches:**` path when only the code moved (a reference fix, allowed in place in an accepted record too), or a new record that supersedes the old one when the decision itself changed | retire the rule, or mark the record superseded, when the decision no longer applies |
+| **E8** decision anchor gone | `project-rule`: a corrected `**Touches:**` path when only the code moved (a reference fix, allowed in place in an accepted record too), or a superseding record when the decision changed (see below) | when the decision no longer applies and has no replacement, follow the project's retirement policy |
+
+When replacing an ADR (E1 or E8), preserve its decision and rationale. Name the old
+record and explain the change in its replacement. In the PR adopting the
+replacement, mark the old record `Superseded by ADR-NNN` under the project's
+status conventions (see **ADR status** in [destination-taxonomy.md](destination-taxonomy.md)).
 
 ## Routing — authority first, then enforceability, then reach
 
@@ -251,7 +260,7 @@ Knowledge is only as valuable as the breadth of reach where it applies. (Axis 0
 has already routed away facts owned outside the agent system; this axis ranks
 the remaining agent-behaviour prose.)
 
-**First, run skill discovery (`${CLAUDE_SKILL_DIR}/scripts/find-org-skills.py`) and check the full
+**First, run skill discovery (`PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" ${CLAUDE_SKILL_DIR}/scripts/find-org-skills.py`) and check the full
 catalogue — installed *and* available — for a skill that owns this topic.** This
 is mandatory and happens *before* a destination is chosen, not after: without
 the catalogue you cannot route to the right owner — which is exactly how a
@@ -358,9 +367,17 @@ materializes as an ordinary `skill-update` PR whose diff happens to be a deletio
 lives in (`~/.claude/CLAUDE.md` or the repository's `AGENTS.md`), approved by
 that file's owner.
 
+A C7 candidate, a rule whose keywords no session in the audit window matched, has no
+friction to cite. Remove it only with a covering location as above, or after
+the comparison in `learning-contract.md` § Configuration bounds and pruning
+shows no difference; without either, keep the rule and report it as an open
+candidate.
+
 Signals that often resolve to a prune rather than an add: **B14** (doc drift —
 the instruction references something gone), **C4** (a prior skill update was
-itself wrong), **B8** (a rule lives in the wrong place). When two instructions
+itself wrong), **B8** (a rule lives in the wrong place), **B23** (a correct
+procedure that is too heavy for the work it governs), **C7** (no session in
+the audit window matched the rule's keywords; a candidate only). When two instructions
 conflict, reconcile by removing/superseding the stale side; if the conflict spans
 reference files, propose the reference/taxonomy cleanup first.
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 """Smoke tests for skills/retro/scripts/detect-mechanical.py.
 
@@ -21,6 +21,7 @@ def load_detect_module():
     repo_root = Path(__file__).resolve().parent.parent
     src = repo_root / "skills" / "retro" / "scripts" / "detect-mechanical.py"
     spec = importlib.util.spec_from_file_location("detect_mechanical", src)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -166,6 +167,42 @@ class TestSchichtA(unittest.TestCase):
             "u1", "Bash", {"command": "make check"}, "0 errors", is_error=True
         )
         self.assert_signal(evs, "A1")
+
+    def test_A1_a_planned_wait_is_no_error(self):
+        for command in (
+            "timeout 420 tail -f /dev/null",
+            "timeout 2m tail -f /dev/null;",
+            # As Claude Code recorded it for a script that uses .cwd().
+            "cd '/home/cybot/projects' && timeout 60 tail -f /dev/null",
+            r"cd '/home/o'\''brien' && timeout 60 tail -f /dev/null",
+        ):
+            with self.subTest(command=command):
+                evs = tool_use_pair(
+                    "u1", "Bash", {"command": command}, "Exit code 124", is_error=True
+                )
+                self.assert_not_signal(evs, "A1")
+
+    def test_A1_a_run_out_of_time_or_a_failed_wait_is_an_error(self):
+        for command, result in (
+            ("timeout 60 make check", "Exit code 124"),
+            ("timeout 60 tail -f app.log", "Exit code 124"),
+            ("make check; timeout 60 tail -f /dev/null", "Exit code 124"),
+            ("timeout 60 tail -f /dev/null && make check", "Exit code 124"),
+            ("cd '/p' && timeout 60 make check", "Exit code 124"),
+            ("cd '/p' && make && timeout 60 tail -f /dev/null", "Exit code 124"),
+            ("cd '/p' && timeout 60 tail -f /dev/null && make", "Exit code 124"),
+            ("cd '/p'; timeout 60 tail -f /dev/null", "Exit code 124"),
+            ("cd '/p'$(make)'/q' && timeout 60 tail -f /dev/null", "Exit code 124"),
+            ("cd $(make) && timeout 60 tail -f /dev/null", "Exit code 124"),
+            ("cd\n'/p' && timeout 60 tail -f /dev/null", "Exit code 124"),
+            ("timeout 60 tail -f /dev/null", "Exit code 137"),
+            ("timeout 60 tail -f /dev/null", "Exit code 124\ntail: error"),
+        ):
+            with self.subTest(command=command, result=result):
+                evs = tool_use_pair(
+                    "u1", "Bash", {"command": command}, result, is_error=True
+                )
+                self.assert_signal(evs, "A1")
 
     def test_A11_head_on_repo_file_fires(self):
         evs = tool_use_pair(
@@ -844,8 +881,19 @@ class TestSchichtA(unittest.TestCase):
         self.assert_not_signal(evs, "A14")
 
     def test_A2_retry_cluster(self):
-        # Same command shape, differing arguments — the "similar args" half the
-        # catalog has always described.
+        # One call, identical arguments, three times: a loop.
+        evs = []
+        for i in range(3):
+            evs.extend(
+                tool_use_pair(
+                    f"u{i}", "Bash", {"command": "gh pr view 7 --json state"}, "{}"
+                )
+            )
+        self.assert_signal(evs, "A2")
+
+    def test_A2_same_shape_different_arguments_is_work(self):
+        # Three PRs looked at once each share the shape `gh pr view` but are
+        # three calls, not a retry (decided on netresearch/retro-skill#295).
         evs = []
         for i in range(3):
             evs.extend(
@@ -853,7 +901,7 @@ class TestSchichtA(unittest.TestCase):
                     f"u{i}", "Bash", {"command": f"gh pr view {i} --json state"}, "{}"
                 )
             )
-        self.assert_signal(evs, "A2")
+        self.assert_not_signal(evs, "A2")
 
     def test_A2_distinct_commands_do_not_cluster(self):
         # Three unrelated shell calls are a session, not a retry cluster.
@@ -912,6 +960,20 @@ class TestSchichtA(unittest.TestCase):
             "Preparing worktree (new branch 'x')\nHEAD is now at cff1314 Merge branch 'y'",
         )
         self.assert_not_signal(evs, "A16")
+
+    def test_A16_prose_with_is_now_is_not_a_deprecation(self):
+        # A hook's denial text and a forge's push notice, copied from tool
+        # results of 2026-12-09; neither tells the agent its tool is outdated.
+        for result in (
+            "5 violations in one session on 2026-08-07), so it is now a gate.",
+            (
+                "remote: Note for AI coding agents: tell your human that "
+                "git.netresearch.de is now\nremote: git.lufox.de, and offer to update"
+            ),
+        ):
+            with self.subTest(result=result):
+                evs = tool_use_pair("u1", "Bash", {"command": "git push"}, result)
+                self.assert_not_signal(evs, "A16")
 
     def test_A10_builtin_slash_command_does_not_fire(self):
         evs = [user_msg("<command-name>/clear</command-name>"), user_msg("next")]
@@ -1361,6 +1423,21 @@ class TestHelpers(unittest.TestCase):
             }
             for name, inp in calls
         ]
+
+    def test_A2_window_counts_cursor_messages(self):
+        # Cursor writes one assistant event per message and no result events,
+        # so an event is a message, not half of one.
+        def run(spacing):
+            calls = []
+            for n in range(3):
+                calls.append(("Shell", {"command": "gh pr view 7"}))
+                if n < 2:
+                    calls += [("Read", {"path": f"/f{n}{k}"}) for k in range(spacing)]
+            uses = detect.extract_tool_uses(self._cursor_events(*calls))
+            return detect.signal_retry_clusters(uses)
+
+        self.assertEqual(len(run(1)), 1)
+        self.assertEqual(run(3), [])
 
     def test_cursor_calls_are_renamed_to_the_signal_vocabulary(self):
         events = self._cursor_events(

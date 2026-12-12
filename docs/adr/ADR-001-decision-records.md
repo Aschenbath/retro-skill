@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
-<!-- SPDX-FileCopyrightText: Netresearch DTT GmbH -->
+<!-- SPDX-FileCopyrightText: Lufox Digital GmbH -->
 
 # ADR-001: Declare decision records in AGENTS.md and anchor them by path
 
-**Status:** Accepted
+**Status:** Superseded by ADR-008
 **Date:** 2026-11-22
 **Touches:** `skills/retro/scripts/check-decision-records.py`, `skills/retro/references/destination-taxonomy.md`, `AGENTS.md`
 

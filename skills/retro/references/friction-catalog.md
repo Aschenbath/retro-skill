@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
-<!-- SPDX-FileCopyrightText: Netresearch DTT GmbH -->
+<!-- SPDX-FileCopyrightText: Lufox Digital GmbH -->
 
 # Friction Catalog
 
@@ -29,10 +29,10 @@ Ingestion of error trackers, monitoring and chat is out of scope — see "Future
 | Schicht | Catalog signals | Implemented in code |
 |---|---|---|
 | A — Mechanical | 21 | 21 (all of A1–A21) |
-| B — LLM inference | 22 | LLM-driven; B16–B21 are reusable-learning signals, B18–B20 read the output of `collect-review-findings.py`, B22 judges one decision point |
-| C — Cross-session | 6 | Partial (script `scan-cross-session.py`: C1, C2, C5) |
+| B — LLM inference | 24 | LLM-driven; B16–B21 are reusable-learning signals, B18–B20 read the output of `collect-review-findings.py`, B22 judges one decision point, B23 and B24 judge an instruction against the work it governed |
+| C — Cross-session | 7 | Partial (script `scan-cross-session.py`: C1, C2, C5, C7) |
 | D — Outcome | 12 | D4 and D6 read `collect-review-findings.py`; the others are LLM-driven. D11 (codify-success) and D12 (prune-superseded-copy) are the positive signals |
-| E — Constitutional (audit) | 6 | LLM-driven in `/retro audit`; no signal-specific script. The audit pre-passes are `scan-cross-session.py` (C1, C5) and `check-upstream-sources.py` (skill drift) |
+| E — Constitutional (audit) | 8 | E1, E7 and E8 read `check-decision-records.py`; the others are LLM-driven in `/retro audit`. The audit pre-passes are `scan-cross-session.py` (C1, C5, C7) and `check-upstream-sources.py` (skill drift) |
 
 Schicht A is feature-complete. See `references/destination-taxonomy.md` for what each signal class routes to.
 
@@ -42,25 +42,25 @@ Fast, deterministic, regex/count-based, with Bash syntax parsing for A20 polling
 
 | # | Signal | Detection | Hint at |
 |---|---|---|---|
-| A1 | Tool error rate | `exit_code != 0` or `is_error: true` in tool_use_result | Wrong tool, wrong args, missing tool |
-| A2 | Tool retry cluster | Same tool + similar args ≥3× within N turns | Tool misunderstanding, missing docs |
+| A1 | Tool error rate | `exit_code != 0` or `is_error: true` in tool_use_result; not a Claude Code call that only waits (`timeout N tail -f /dev/null`, exit 124, also after the `cd '<dir>' &&` that Code Mode's `.cwd()` puts in front), nor a Code Mode script's error that only passes on an inner call's error, which is listed itself | Wrong tool, wrong args, missing tool |
+| A2 | Tool retry cluster | Same tool with identical arguments (the `description` label of a Bash, REPL, Monitor or Agent call aside) in ≥3 assistant messages, the third at most 5 messages after the first, with or without an error; a polling loop counts. The error record of a failed Code Mode script is no call | Tool misunderstanding, missing docs |
 | A3 | Tool output verbosity | `len(tool_result) > X` without subsequent filter | Token waste, wrong tool (cat vs head, full Read vs Range) |
 | A4 | Tool call count vs task | Total tool calls / user messages ratio above threshold | Inefficiency for simple task |
 | A5 | Sequential vs parallel | Multiple independent calls serial in separate blocks | Performance waste |
 | A6 | User correction phrases | Line-start openers (EN + DE: `no\|nope\|stop\|don't\|wrong\|nein\|nicht\|falsch\|quatsch\|warum\|wieso\|manno` …) **plus** curated mid-line DE phrases (`raus damit`, `endlich mal`, `so nicht`, `mach … selber`, `sei genau` …), ALL CAPS, `!!!` | Classic friction — DE speakers correct mid-sentence, which line-anchored EN openers miss |
 | A7 | Prompt repetition | Semantic similarity of user messages within N turns | Assistant didn't understand |
 | A8 | Prompt sequence repetition | n-gram match (n=2..5) over user message sequence | Workflow ripe for snippet/command |
-| A9 | Tool sequence repetition | n-gram match over tool_use names + arg templates | Composition opportunity, skill instruction gap |
+| A9 | Tool sequence repetition | n-gram match over tool_use names; a sequence of generic tools only (Bash, Read, Write, Edit, REPL, Poll, …) is left out | Composition opportunity, skill instruction gap |
 | A10 | Skill in reminder vs invoke | `<command-name>` in system reminder, no matching Skill call | Skill not triggered |
 | A11 | Wrong tool choice | `grep` on JSON, `sed` on YAML, `cat` for huge file (not: `tail` on a task output or log, which Read cannot do; not a presence/count/locate `grep -c/-q/-l/-n`, a `sed -n '5,80p'` read or a search for git conflict markers — the enforcing gate permits all of those, and no structured parser can answer them) | Tool-not-used / wrong tool |
 | A12 | Re-read same file | Read tool same path ≥2× without intervening Edit | Caching opportunity |
 | A13 | Skipped verification | Claim "tests pass" / "fixed" without prior test/build run | Verification skip |
 | A14 | Worked on main/master | Git commands without prior `checkout -b` | Workflow violation |
 | A15 | Bot attribution in commit | Commit message contains "Generated with Claude" / "Co-Authored-By: Claude" | Known user rule violated |
-| A16 | Outdated tool warning | "deprecated", "is now", "use X instead" patterns in stderr | Out-of-date knowledge |
+| A16 | Outdated tool warning | "deprecated", "use X instead", "no longer supported" patterns in stderr | Out-of-date knowledge |
 | A17 | Upstream failure | `git push` fails on pre-receive, `gh pr checks` fails post-push, post-commit lint fail | Pre-push verification gap (shift-left) |
 | A18 | Permission re-approval | Same permission prompt approved ≥3× in session | Allowlist needed |
-| A19 | Repeated command shape | One program+subcommand shape invoked >=8x (plumbing excluded, remote calls flagged) | The same derived answer recomputed by hand — script candidate |
+| A19 | Repeated command shape | One program+subcommand shape of a shell command invoked >=8x (plumbing excluded, remote calls flagged) | The same derived answer recomputed by hand — script candidate |
 | A20 | Wait-loop inefficiency | Bash `until`/`while` syntax containing a literal `sleep` command; quoted search text, comments and heredoc prose are excluded. The stronger terminal-condition candidate also requires backlog/zero comparison text inside that loop | A syntactic polling candidate to inspect, not execution or reachability proof; waiting for every check may delay an actionable failure |
 | A21 | Auto-memory write | `Write`/`Edit`/`MultiEdit`/`NotebookEdit` on a path under `~/.claude/projects/<slug>/memory/` (any slug; `.promoted/` tombstones excluded), one finding per file with every turn. A write through Bash is not covered | Knowledge parked in a cwd-scoped silo instead of the project docs or the owning skill — the normal run sees it, not only `/retro promote` |
 
@@ -86,6 +86,8 @@ Requires conversational context understanding. The LLM reads pre-pass output + r
 | B14 | Doc drift | Assistant used outdated API/library version when context7 would have helped |
 | B15 | Skill trigger-coverage gap | A **systematic** pass (not opportunistic): load *every* installed skill's `description` via `${CLAUDE_SKILL_DIR}/scripts/find-installed-skills.sh`, then judge — given what this session actually did — which skills *should* have triggered but were never invoked. Each miss whose root cause is weak/missing trigger words → `skill-update` to that skill's `description`. (B2/B4 are the opportunistic, single-skill version; B15 is the exhaustive sweep across the whole inventory. See the trigger-coverage step in `SKILL.md`.) |
 | B22 | Missed situational check | A warning sign was visible at the time — an observation contradicting the working explanation, a failure class returning after its fix, special handling spreading across layers, exceptions piling up, or a large rebuild started from one isolated case — and the check it called for did not run. Details: [below](#missed-situational-check-b22) |
+| B23 | Skill over-specification | A loaded skill or rule prescribed a procedure out of proportion to the work it governed — a multi-agent review for a one-line diff, a full checklist for a typo — and following it cost time, tokens or quality, or the user had to tell the agent to skip it. The finding names the instruction text and the cost it caused in this session. Not B23: the step guarded a risk that was present in this session (read the instruction's purpose first); guidance that was missing (B3); a tool-call ratio alone (A4); a style or verbosity mismatch that no instruction prescribed (B1). → `skill-update` that narrows the instruction's trigger condition or removes it, through *Instruction pruning* in `classification-heuristic.md`; for a rule, the `personal-rule` or `project-rule` file it lives in |
+| B24 | Brief gap | A subagent started from a brief that lacked something the caller held: a path, a constraint, a stop condition, the result format, the scope it may not touch. Read it from the subagent's transcript (`<session id>/subagents/agent-*.jsonl`, a Workflow's agents in `subagents/workflows/wf_*/agent-*.jsonl`): clarifying turns, a search for a file the caller already knew, missing-file errors, work outside the scope, a report that contradicts the brief. File B24, not B13, for the subagent's search when the caller held the fact; B13 is for the main loop re-exploring documented structure. A skill's brief template that lacks a field is B24, not B3. Not B24: the brief was complete and the subagent erred anyway (judge that under its own signal); a finished agent cannot be asked, so do not report its opinion. No subagent transcript (a Codex or opencode session, a missing file): one report line `B24 not assessable: <agent> — <missing transcript>`, never "no brief gap". → whatever wrote the brief: `skill-update` to the skill or workflow script that templates it, `personal-rule` for briefs written by hand; a `project-rule` for a repository fact every brief needs comes in addition to the template fix, never instead of it |
 
 ### Missed situational check (B22)
 
@@ -187,6 +189,9 @@ later benefit).
 
 ### Reusable-learning signals (B16–B21) — scan even when nothing went wrong
 
+The Sweep's fast exit (`workflow.md` § Sweep, ADR-004) is the one bounded
+exception: it skips this scan for a short session with no finding.
+
 Use `learning-contract.md` for Mad/Sad/Glad, statement kinds and configuration
 bounds. Include a successful procedure or prerequisite another intended executor
 would have to infer, even if the reviewer finds it obvious. Retain evidence and
@@ -249,7 +254,7 @@ ended, a team that does its acceptance in the ticket instead of the PR. Run the
 pre-pass before judging them:
 
 ```bash
-uv run "${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py" \
+PY=$(env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --directory "${CLAUDE_SKILL_DIR}" ">=3.11") && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/collect-review-findings.py" \
     --transcript-file <session.jsonl> [--output-format json]
 ```
 
@@ -340,15 +345,30 @@ than loopback is never attributed, not even against a forge API: it is listed
 as unresolved as `curl -X <METHOD> <URL>`, query string and userinfo dropped,
 so a ticket created in a tracker the core does not read shows up as a gap to
 fill with `--feedback-file`. Only a curl the call runs as its own command
-counts; one inside `bash -c '…'`, a heredoc or a script file is not seen.
+counts, also as the whole program of `bash -c '…'` (see below); one inside a
+heredoc, a script file, a double-quoted shell program, a shell with another
+option (`-e`, `-u`, `-n`, a long option) or a shell beside other commands is
+not seen.
 Writes through other tools — a script run in a
 later call, a script file the call did not write itself, `wget` or another
 HTTP client — are not seen at all; pass their PRs/MRs with `--pr-list`
-(a fleet driver's `opened.jsonl` works unchanged). A call that holds
+(a fleet driver's `opened.jsonl` works unchanged). A call that is nothing
+but one shell given its program in single quotes
+(`bash -c 'cd /x && glab mr note 5 …'`, also `-lc`, `-xc`, `sh`, `zsh`) is read as
+that program, because bash expands nothing in single quotes. The program
+is the last word, and the options before it are `-c` with `-l` or `-x` only
+(`-n` runs nothing; `-e` and `-u` keep the next rule). A program that
+holds a write in text, starts a shell or an interpreter itself, or a shell
+name built with `$(…)` keeps the next rule too. A trailing `&` or `;`
+counts as something beside the shell. A program in
+double quotes, or a shell with anything beside it (a redirect, a pipe, a
+second command, an assignment before it), stays under the next rule. A call that holds
 a write in text (a heredoc, a quoted string, or a list-form call such as
 `["gh", "pr", …]`) and also runs a program it carries is unresolved, whether
-or not that program writes: a shell given its program (`bash <<…`,
-`bash -lc '…'`); another interpreter's heredoc or inline program
+or not that program writes: a shell given its program that is not read as
+one (`bash <<…`, `bash -lc '…' | tee x`, `bash -ec '…'`, also with long options and option values such as
+`bash --login -c '…'`, `bash --rcfile /tmp/rc -c '…'` or
+`bash -o pipefail -c '…'`); another interpreter's heredoc or inline program
 (`python3 - <<…`, `python3 -c '…'`, `node -e '…'`) with a process call such
 as `subprocess`; or a script file the call writes from a heredoc
 (`cat > x.sh <<…`, `cat >> x.sh <<…`, `cat <<… > x.sh`, `tee x.sh <<…`,
@@ -406,12 +426,14 @@ Not detectable from a single session. Session-file scan across projects.
 | C4 | Prior measure needs an application check | Same problem after a prior change is a candidate; verify adoption, availability, loaded version, applicability, actual application and outcome | Evidence-backed Learning-Id/opportunity observations, not git history alone |
 | C6 | Written rule violated repeatedly | A signal fired >=3x while a matching rule already exists in the always-loaded instructions | Prose has demonstrably failed — needs a mechanical gate, unless one is already deployed (see below) |
 | C5 | Follow-up-fix session | A later session exists primarily to fix what an earlier session broke (mentions earlier commits, works on same files within 7 days with reverting edits, or `git revert` of earlier commits) | `scan-cross-session.py --follow-up-sessions`; the "mentions earlier commits" part stays model-read |
+| C7 | Rule never applicable | A rule of one always-loaded instruction file, or of a skill's `SKILL.md` or reference file, whose keywords no session in a large window matched | `scan-cross-session.py --rule-tally <file>`; a removal candidate for "Instruction pruning", never removal evidence |
 
-The three C1/C5 modes read every tool call in the window, so they run on
-demand (`/retro audit`), not per event. Each reports only what recurs in at
-least two sessions, names the sessions, and caps its lists at `--limit`. A hit
-says where to look; the model still reads the two sessions before calling it a
-finding.
+The C1, C5 and C7 modes read every tool call in the window, so they run on
+demand (`/retro audit`), not per event. The C1 and C5 modes report only what
+recurs in at least two sessions; each names the sessions and caps its lists at
+`--limit`. A C1 or C5 hit says where to look; the model still reads the two
+sessions before calling it a finding. A C7 candidate is a zero with no
+session to read.
 
 - `--recurring-failures` groups failed tool calls by tool plus the line that
   names the failure, with paths, hashes and numbers dropped. Calls a hook or
@@ -426,6 +448,28 @@ finding.
   Files are keyed by repository and path inside it, so the worktrees of one
   repository — removed ones included — share a key. Edits made through Bash are
   not counted yet.
+- `--rule-tally <file>` (C7) parses the Markdown file and reads each
+  top-level list item as a rule; prose outside list items is not tallied
+  (`lines_outside_rules`). A rule's id is its `[→A123]` anchors, else a hash
+  of its text, with `line` giving its place. Its keywords are its code spans,
+  cut before a placeholder (`<n>`, `{X}`, `*`, `…`), and a short bare word left before a cut (`try {…}`) is dropped; a rule without one is
+  `not_measurable`. Per rule it counts the sessions where a tool-call input,
+  tool result or user turn names a keyword as a word of its own (`applicable_sessions`, ids in
+  `sessions`) and, among them, failed calls that were not refusals and user
+  corrections (`violation_candidate_sessions`, ids in
+  `violation_candidates`). A text that quotes the rule's opening, tally
+  output, or a session that ran a tally does not count; query the output in
+  the session that ran it. A keyword that is example output, a notation or
+  a letter placeholder cannot occur literally: ignore it, and report a rule
+  as not measurable when no keyword is left. A short option inside a bundle
+  (`ls -l` in `ls -al`) is missed. `never_applicable` stays `null` while fewer than
+  `--min-sessions` (30) sessions were scanned. For a repository's
+  `AGENTS.md`, pass `--project=<slug>`, or other projects' sessions fill the
+  window. Subagent transcripts are not read, which errs toward "never
+  applicable". Whether a session followed or violated the rule is read, not
+  counted. A rule that prevents its mistake silently also looks never
+  applicable, so a C7 hit only starts "Instruction pruning"
+  (`classification-heuristic.md`).
 
 A C6 finding carries `gate_observed`. It is true when a PreToolUse hook denied
 a call in this same session for the rule C6 is escalating — the denial reaches
@@ -516,7 +560,7 @@ Cross-session architectural patterns. Detectable only with longer horizon (weeks
 | E4 | Skill-inventory drift | Skill count growing without corresponding scope; redundant skills present | Bloat / fragmentation |
 | E5 | Dependency staleness trend | Outdated-tool warnings (A16) recurring across sessions | Library maintenance gap |
 | E6 | Convention divergence | Style/naming patterns diverging across recent commits | Onboarding or review gap |
-| E7 | Decision-record policy undefined | The root `AGENTS.md` does not say whether the project keeps ADRs, or says it inconsistently: the declared directory is missing or has no `AGENTS.md` of its own, `no` names no other place for decisions, or two lines disagree (`check-decision-records.py`) | Decisions land in no agreed place, so a later session cannot find them |
+| E7 | Decision-record policy undefined | The root `AGENTS.md` lacks a consistent ADR policy. Check `policy.problems` for conflicting declarations, a missing directory or directory guide, a `no` without an alternative, or a missing declared Markdown file or section (`check-decision-records.py`) | Decisions land in no agreed place, so a later session cannot find them |
 | E8 | Decision anchor gone | A binding record names a path in its `**Touches:**` field that no longer exists (`check-decision-records.py`) | The decision may describe code that moved or went; a missing path does not prove the decision wrong |
 
 E mode is best for **monthly or quarterly reviews**, with tech-lead-level actor and ADR-style output (not per-developer per-session).
@@ -530,12 +574,15 @@ base plus the working tree) and `git -C <repo> ls-files --others
 --exclude-standard` (new files). Each run reports E7 when the declaration is
 undefined or inconsistent; the project owner decides yes or no, never retro. A record
 without a `**Touches:**` field is reported as unanchored, not as a finding.
-A record binds unless its status starts with superseded, deprecated, rejected,
-withdrawn, retired, proposed or draft, or their German forms (abgelöst,
-ersetzt, verworfen, zurückgezogen, vorgeschlagen, Entwurf); E1 and E8 consider
-binding records only. The script reads the records in the declared directory
-and the rules with a `**Touches:**` field in every `AGENTS.md` of the
-repository; anchors in other linked documents are not checked.
+E1 and E8 consider only records with `active: true`. An ADR needs a recognized
+binding status such as Accepted. Proposed, superseded, missing and unknown
+statuses leave the ADR available as evidence. Anchored rules in any
+`AGENTS.md` bind by default. E1 and E8 skip a rule if its status starts with
+`Proposed`, `Draft`, `Superseded`,
+`Deprecated`, `Rejected`, `Withdrawn`, `Retired`, `Vorgeschlagen`, `Entwurf`,
+`Abgelöst`, `Ersetzt`, `Verworfen` or `Zurückgezogen`, regardless of case.
+See [decision sources](destination-taxonomy.md) and
+[how to reuse a comparison](prior-attempts.md).
 The script compares paths only. Names in a record's prose are not matched
 against the code, because that approach flagged 9 false hits in 10 when
 Trail-Code measured it (trailhq/Trail-Code, learning `l-3cfeb3b1`).

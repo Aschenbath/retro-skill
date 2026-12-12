@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: Netresearch DTT GmbH
+# SPDX-FileCopyrightText: Lufox Digital GmbH
 
 # Pre-commit hooks — embodies the CI/Hook Parity Principle for this repo.
 #
@@ -30,8 +30,8 @@ repos:
       - id: check-yaml
         args: [--allow-multiple-documents]
 
-  - repo: https://github.com/netresearch/skill-repo-skill
-    rev: v4.2.1
+  - repo: https://github.com/lufox-digital/skill-repo-skill
+    rev: v4.5.3
     hooks:
       - id: validate-skill
       - id: check-version-parity
@@ -63,3 +63,13 @@ repos:
     rev: v0.11.0.1
     hooks:
       - id: shellcheck
+
+  # The command of the ty gate in the shared validate.yml; settings in ty.toml.
+  - repo: local
+    hooks:
+      - id: ty
+        name: ty check
+        entry: env -u VIRTUAL_ENV uvx ty check --exclude .skill-repo-tools
+        language: system
+        pass_filenames: false
+        types_or: [python, pyi, toml]
