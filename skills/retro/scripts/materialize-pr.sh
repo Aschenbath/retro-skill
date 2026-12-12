@@ -171,8 +171,9 @@ shutil.copyfile(plan, target)
     if [[ ${MATERIALIZE_PR_ADR_PLAN+x} ]]; then
         # A checkout (even from a private index) can apply smudge filters.
         revision=$(git -C "$wt" rev-parse HEAD)
-        env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$py" "$(dirname "$0")/snapshot-commit.py" \
-            "$wt" "$revision" "$snapshot/tree" \
+        scripts=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
+        (cd -- "$snapshot" && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$py" \
+            "$scripts/snapshot-commit.py" "$worktree_root" "$revision") \
             || die "cannot snapshot $revision for ADR verification; commit left local"
         env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$py" "$(dirname "$0")/check-decision-records.py" \
             --repo "$snapshot/tree" --verify-anchors "$snapshot/plan.json" --output-format text >&2 \

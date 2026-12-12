@@ -824,10 +824,9 @@ def _raw_touches(tokens: list[Token], i: int, value: str, rest: list[str]) -> li
     return items or [""]
 
 
-def _adr_metadata(tokens: list[Token], verify: bool) -> dict:
-    rec = _parse_tokens(tokens, verify=verify)
-    reasons = []
-    fields = []
+def _metadata_blocks(tokens: list[Token]) -> tuple[list[Token], list[tuple[int, bool]]]:
+    """Collect opening tokens and mark which paragraphs can supply metadata."""
+    paragraphs = []
     # Only the opening paragraphs belong to the decision. A quoted example
     # or subsection cannot supply its fields, even in a one-record file.
     own = []
@@ -844,21 +843,37 @@ def _adr_metadata(tokens: list[Token], verify: bool) -> dict:
             own.append(token)
         if token.type != "inline" or tokens[i - 1].type != "paragraph_open":
             continue
-        opening = headings <= 1 and token.level == 1
-        lines = [line.strip() for line in token.content.splitlines()]
-        for j, line in enumerate(lines):
-            if opening and (reason := _REASON.match(line)):
-                reasons.append(" ".join(reason[1].split()))
-            if (
-                verify
-                and (field := _FIELD.match(line))
-                and field[1].lower() == "touches"
-            ):
-                fields.append(
-                    _raw_touches(tokens, i, field[2].strip(), lines[j + 1 :])
-                    if opening
-                    else [""]
-                )
+        paragraphs.append((i, headings <= 1 and token.level == 1))
+    return own, paragraphs
+
+
+def _paragraph_fields(
+    tokens: list[Token], i: int, opening: bool, verify: bool
+) -> tuple[list[str], list[list[str]]]:
+    reasons = []
+    fields = []
+    lines = [line.strip() for line in tokens[i].content.splitlines()]
+    for j, line in enumerate(lines):
+        if opening and (reason := _REASON.match(line)):
+            reasons.append(" ".join(reason[1].split()))
+        if verify and (field := _FIELD.match(line)) and field[1].lower() == "touches":
+            fields.append(
+                _raw_touches(tokens, i, field[2].strip(), lines[j + 1 :])
+                if opening
+                else [""]
+            )
+    return reasons, fields
+
+
+def _adr_metadata(tokens: list[Token], verify: bool) -> dict:
+    rec = _parse_tokens(tokens, verify=verify)
+    own, paragraphs = _metadata_blocks(tokens)
+    reasons = []
+    fields = []
+    for i, opening in paragraphs:
+        explanations, touches = _paragraph_fields(tokens, i, opening, verify)
+        reasons.extend(explanations)
+        fields.extend(touches)
     if verify:
         if len(own) != len(tokens) and _parse_tokens(own, verify=True) != rec:
             rec["status_conflict"] = True
@@ -968,17 +983,22 @@ def _standalone_records(tokens: list[Token], verify: bool) -> list[dict]:
     return [{**rec, "line": line, "revisit": _revisit(tokens)}]
 
 
-def _adr_records(repo: Path, policy: dict, *, verify: bool = False) -> list[dict]:
+def _directory_sources(repo: Path, policy: dict) -> dict[Path, set[str]]:
     # A missing guide does not hide records. Conflicts leave both sources unset.
     sources: dict[Path, set[str]] = {}
-    if policy["adr_dir"]:
-        d = _inside(repo, policy["adr_dir"])
-        if d and d.is_dir():
-            for f in sorted(d.iterdir()):
-                if _is_record_file(f):
-                    target = _inside(repo, f.relative_to(repo).as_posix())
-                    if target:
-                        sources[target] = {""}
+    directory = _inside(repo, policy["adr_dir"]) if policy["adr_dir"] else None
+    if directory and directory.is_dir():
+        for path in sorted(directory.iterdir()):
+            if not _is_record_file(path):
+                continue
+            target = _inside(repo, path.relative_to(repo).as_posix())
+            if target:
+                sources[target] = {""}
+    return sources
+
+
+def _adr_sources(repo: Path, policy: dict) -> dict[Path, set[str]]:
+    sources = _directory_sources(repo, policy)
     for link in policy.get("links", []):
         name, fragment = _link_parts(link)
         target = _inside(repo, name)
@@ -988,8 +1008,12 @@ def _adr_records(repo: Path, policy: dict, *, verify: bool = False) -> list[dict
             )
         else:
             sources.setdefault(target, set()).add(fragment)
+    return sources
+
+
+def _adr_records(repo: Path, policy: dict, *, verify: bool = False) -> list[dict]:
     records = []
-    for path, fragments in sources.items():
+    for path, fragments in _adr_sources(repo, policy).items():
         if not _is_record_file(path) or not path.is_file():
             continue
         rel = path.relative_to(repo).as_posix()
@@ -1180,6 +1204,17 @@ def _plan_file(repo: Path, name: str) -> str:
     raise ValueError(f"expected an existing repository-relative file, got {name!r}")
 
 
+def _plan_scope(
+    repo: Path, item: dict, key: tuple[str, str]
+) -> tuple[set[str], str | None]:
+    files = item.get("files")
+    if set(item) == {"path", "title", "files"} and isinstance(files, list) and files:
+        return {_plan_file(repo, name) for name in files}, None
+    if set(item) == {"path", "title", "reason"} and _nonempty(item["reason"]):
+        return set(), " ".join(item["reason"].split())
+    raise ValueError(f"{key}: supply either nonempty files or a nonempty reason")
+
+
 def _read_plan(repo: Path, plan: dict) -> tuple[dict, dict, list[str]]:
     if not isinstance(plan, dict) or set(plan) - {"records", "controls"}:
         raise ValueError("expected an object with records and optional controls")
@@ -1196,27 +1231,83 @@ def _read_plan(repo: Path, plan: dict) -> tuple[dict, dict, list[str]]:
         key = (_plan_file(repo, item.get("path")), item["title"])
         if key in expected:
             raise ValueError(f"duplicate record {key}")
-        files = item.get("files")
-        if (
-            set(item) == {"path", "title", "files"}
-            and isinstance(files, list)
-            and files
-        ):
-            expected[key] = {_plan_file(repo, name) for name in files}
-            governed.update(expected[key])
-        elif set(item) == {"path", "title", "reason"} and _nonempty(item["reason"]):
-            expected[key] = set()
-            reasons[key] = [" ".join(item["reason"].split())]
-        else:
-            raise ValueError(
-                f"{key}: supply either nonempty files or a nonempty reason"
-            )
+        expected[key], reason = _plan_scope(repo, item, key)
+        governed.update(expected[key])
+        if reason:
+            reasons[key] = [reason]
     controls = [_plan_file(repo, name) for name in controls]
     if governed and (not controls or governed.intersection(controls)):
         raise ValueError(
             "controls must include at least one file and exclude all governed files"
         )
     return expected, reasons, controls
+
+
+def _verify_fields(
+    record: dict, files: set[str], reasons: list[str], label: str, errors: list[str]
+) -> None:
+    if record["reasons"] != reasons:
+        errors.append(f"{label}: No governed file field does not match the plan reason")
+    fields = record["touch_fields"]
+    if files and (
+        len(fields) != 1
+        or any(
+            not re.fullmatch(r"`[^`]+`(?:\s*,\s*`[^`]+`)*", item) for item in fields[0]
+        )
+        or re.findall(r"`([^`]+)`", ",".join(fields[0])) != record["touches"]
+    ):
+        errors.append(
+            f"{label}: use one Touches field with exact backticked files before subheadings"
+        )
+    if not files and (fields or record["touches"]):
+        errors.append(f"{label}: exception conflicts with Touches")
+
+
+def _verification_record(
+    record: dict, files: set[str], label: str, result: dict
+) -> dict | None:
+    """Simulate only proposals and check the anchors of each binding decision."""
+    errors = result["errors"]
+    if not record["active"]:
+        status = (record["status"] or "").strip()
+        accepted = re.sub(
+            r"^(proposed|vorgeschlagen)\b", "Accepted", status, flags=re.IGNORECASE
+        )
+        if (
+            accepted == status
+            or not _binding_adr(record, accepted)
+            or re.search(rf"\b(?:{_BINDING_NAMES})\b", status, re.IGNORECASE)
+        ):
+            errors.append(
+                f"{label}: invalid or inactive status {status!r}, check for conflicting fields or invalid frontmatter"
+            )
+            return None
+        result["simulated"].append({"path": record["path"], "title": record["title"]})
+        record = {**record, "active": True}
+    if record["missing"]:
+        errors.append(f"{label}: E8 missing anchors {record['missing']}")
+    for touch in record["touches"]:
+        if touch not in files or touch not in record["literal"]:
+            errors.append(
+                f"{label}: unexpected Touches {touch!r}, use exact planned files"
+            )
+    return record
+
+
+def _verify_hits(
+    selected: list[dict], hits: list[dict], expected: dict, errors: list[str]
+) -> None:
+    for record in selected:
+        path, title = record["path"], record["title"]
+        actual = {
+            h["file"]
+            for h in hits
+            if any((r["path"], r["title"]) == (path, title) for r in h["records"])
+        }
+        files = expected[path, title]
+        for name in sorted(files ^ actual):
+            problem = "missing" if name in files else "unexpected"
+            errors.append(f"{path} ({title}): {problem} E1 hit for {name}")
 
 
 def verify_anchors(repo: Path, plan: dict) -> dict:
@@ -1244,63 +1335,15 @@ def verify_anchors(repo: Path, plan: dict) -> dict:
             continue
         record: dict = matches[0]
         _check_record(repo, record)
-        if record["reasons"] != reasons.get((path, title), []):
-            errors.append(
-                f"{label}: No governed file field does not match the plan reason"
-            )
-        fields = record["touch_fields"]
-        if files and (
-            len(fields) != 1
-            or any(
-                not re.fullmatch(r"`[^`]+`(?:\s*,\s*`[^`]+`)*", item)
-                for item in fields[0]
-            )
-            or re.findall(r"`([^`]+)`", ",".join(fields[0])) != record["touches"]
-        ):
-            errors.append(
-                f"{label}: use one Touches field with exact backticked files before subheadings"
-            )
-        if not files and (fields or record["touches"]):
-            errors.append(f"{label}: exception conflicts with Touches")
-        if not record["active"]:
-            status = (record["status"] or "").strip()
-            accepted = re.sub(
-                r"^(proposed|vorgeschlagen)\b", "Accepted", status, flags=re.IGNORECASE
-            )
-            if (
-                accepted == status
-                or not _binding_adr(record, accepted)
-                or re.search(rf"\b(?:{_BINDING_NAMES})\b", status, re.IGNORECASE)
-            ):
-                errors.append(
-                    f"{label}: invalid or inactive status {status!r}, check for conflicting fields or invalid frontmatter"
-                )
-                continue
-            result["simulated"].append({"path": path, "title": title})
-            record = {**record, "active": True}
-        selected.append(record)
-        if record["missing"]:
-            errors.append(f"{label}: E8 missing anchors {record['missing']}")
-        for touch in record["touches"]:
-            if touch not in files or touch not in record["literal"]:
-                errors.append(
-                    f"{label}: unexpected Touches {touch!r}, use exact planned files"
-                )
+        _verify_fields(record, files, reasons.get((path, title), []), label, errors)
+        active = _verification_record(record, files, label, result)
+        if active is not None:
+            selected.append(active)
 
     probes = sorted(set(controls).union(*expected.values()))
     hits = changed_hits(selected, probes)
     result["changed_hits"] = hits
-    for record in selected:
-        path, title = record["path"], record["title"]
-        actual = {
-            h["file"]
-            for h in hits
-            if any((r["path"], r["title"]) == (path, title) for r in h["records"])
-        }
-        files = expected[path, title]
-        for name in sorted(files ^ actual):
-            problem = "missing" if name in files else "unexpected"
-            errors.append(f"{path} ({title}): {problem} E1 hit for {name}")
+    _verify_hits(selected, hits, expected, errors)
     return result
 
 

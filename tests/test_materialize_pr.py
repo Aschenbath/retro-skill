@@ -321,23 +321,46 @@ class MaterializePrTest(unittest.TestCase):
             env=self.env,
             check=True,
         )
-        tree = self.tmp / "private tree"
+        private = self.tmp / "private snapshot"
+        private.mkdir(mode=0o700)
+        tree = private / "tree"
         command = [
             "uv",
             "run",
             str(SCRIPT.with_name("snapshot-commit.py")),
             str(wt),
             git("-C", str(wt), "rev-parse", "HEAD"),
-            str(tree),
         ]
         env = {**self.env, "GIT_DIR": str(self.remote)}
-        subprocess.run(command, env=env, check=True)
+        subprocess.run(command, cwd=private, env=env, check=True)
         self.assertEqual((tree / "link").readlink(), Path(name))
         self.assertEqual((tree / name).read_bytes(), data)
         (tree / name).write_text("keep")
-        again = subprocess.run(command, env=env, capture_output=True, check=False)
+        again = subprocess.run(
+            command, cwd=private, env=env, capture_output=True, check=False
+        )
         self.assertNotEqual(again.returncode, 0)
         self.assertEqual((tree / name).read_text(), "keep")
+
+    def test_snapshot_requires_absolute_repo_full_id_and_fixed_output(self):
+        helper = str(SCRIPT.with_name("snapshot-commit.py"))
+        revision = git("-C", str(self.remote), "rev-parse", "HEAD")
+        for args in (
+            ["remote.git", revision],
+            [str(self.remote), "HEAD"],
+            [str(self.remote), revision, "elsewhere"],
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    ["uv", "run", helper, *args],
+                    cwd=self.tmp,
+                    env=self.env,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((self.tmp / "tree").exists())
+                self.assertFalse((self.tmp / "elsewhere").exists())
 
     def test_export_ignore_does_not_hide_a_committed_record(self):
         wt = self._adr_worktree()

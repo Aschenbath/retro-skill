@@ -72,11 +72,12 @@ that command's environment to repeat the check on the committed snapshot
 before push. Keep the plan out of the commit.
 
 Before merge, fetch the PR head and confirm its full commit SHA (`sha`)
-matches the forge. In a fresh private temporary directory (`tmp`), create
-a clean snapshot from the fetched objects.
+matches the forge. Use absolute paths for the repository (`repo`) and skill
+directory. Run the helper in a fresh private temporary directory (`tmp`).
+It writes the fetched commit to `./tree` and refuses an existing output.
 
 ```bash
-env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/snapshot-commit.py" "$repo" "$sha" "$tmp/tree"
+(cd -- "$tmp" && env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/snapshot-commit.py" "$repo" "$sha")
 ```
 
 On success, repeat the direct check above with `--repo "$tmp/tree"` and the same plan.
