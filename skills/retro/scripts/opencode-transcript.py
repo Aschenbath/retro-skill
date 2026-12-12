@@ -569,8 +569,18 @@ def _is_chat_quote(data: dict) -> bool:
 def _render_v2(conn: sqlite3.Connection, session_id: str) -> list[str]:
     timelines: dict = {}
     lines: list[str] = []
-    for role, data, timestamp, seq in conn.execute(
-        "SELECT type, data, time_created, seq FROM session_message WHERE session_id=? ORDER BY seq",
+    has_parts = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part'"
+    ).fetchone()
+    parts: dict[str, list[dict]] = {}
+    if has_parts:
+        for message_id, raw in conn.execute(
+            "SELECT message_id, data FROM session_part WHERE session_id=? ORDER BY message_id, ordinal",
+            (session_id,),
+        ):
+            parts.setdefault(message_id, []).append(json.loads(raw))
+    for message_id, role, data, timestamp, seq in conn.execute(
+        "SELECT id, type, data, time_created, seq FROM session_message WHERE session_id=? ORDER BY seq",
         (session_id,),
     ).fetchall():
         data = json.loads(data)
@@ -588,6 +598,8 @@ def _render_v2(conn: sqlite3.Connection, session_id: str) -> list[str]:
             )
         elif role == "assistant":
             directory, _ = _directory_at(conn, session_id, seq, timelines)
+            if not data.get("content") and message_id in parts:
+                data["content"] = parts[message_id]
             blocks, results = _v2_assistant(data, directory)
             lines.extend(_events("assistant", blocks, results, timestamp))
     return lines

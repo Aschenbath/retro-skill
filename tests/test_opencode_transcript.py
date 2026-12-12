@@ -541,6 +541,43 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
         events = [json.loads(line) for line in self._render("ses_quote")]
         self.assertEqual(detector.extract_user_texts(events), [(0, "ok, thanks")])
 
+    def test_v2_assistant_parts_stored_separately_are_rendered(self) -> None:
+        _v2_database(
+            self.db,
+            rows=[("m", "assistant", 1, {"content": []})],
+            session_id="ses_parts",
+        )
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT)"
+        )
+        for ordinal, data in enumerate(
+            [
+                {"type": "text", "text": "synthetic example"},
+                {
+                    "type": "tool",
+                    "id": "call1",
+                    "name": "shell",
+                    "state": {
+                        "status": "completed",
+                        "input": {"command": "printf example"},
+                        "content": [{"type": "text", "text": "example"}],
+                    },
+                },
+            ]
+        ):
+            conn.execute(
+                "INSERT INTO session_part VALUES (?, ?, ?, ?, ?)",
+                ("m_ses_parts", "ses_parts", ordinal, data["type"], json.dumps(data)),
+            )
+        conn.commit()
+        conn.close()
+        events = [json.loads(line) for line in self._render("ses_parts")]
+        self.assertEqual([e["type"] for e in events], ["assistant", "user"])
+        self.assertEqual(
+            [b["type"] for b in events[0]["message"]["content"]], ["text", "tool_use"]
+        )
+
     def test_v2_rows_render_in_seq_order_with_role_from_the_type_column(self) -> None:
         texts = [b["text"] for b in _blocks(self._render()) if b["type"] == "text"]
         # `reasoning`, `synthetic` and `agent-switched` are not rendered.
