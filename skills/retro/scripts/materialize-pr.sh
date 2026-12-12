@@ -38,8 +38,9 @@
 #       out of the commit), signed (-S --signoff, message = title). With
 #       MATERIALIZE_PR_ADR_PLAN (absolute JSON path outside the worktree),
 #       checks the committed ADR anchors before pushing. A failed check
-#       leaves the commit local for correction. On success, pushes
-#       -u, opens the PR for that branch (--head) with --body-file as a
+#       leaves the commit local for correction (plan-only recovery in
+#       patch-workflow.md). On success, pushes and sets upstream tracking,
+#       opens the PR for that branch (--head) with --body-file as a
 #       draft (--draft), prints the PR URL.
 #
 # Exit: 0 ok; 2 unknown command, no file named, body file not found, body
@@ -178,10 +179,21 @@ shutil.copyfile(plan, target)
         env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$py" "$(dirname "$0")/check-decision-records.py" \
             --repo "$snapshot/tree" --verify-anchors "$snapshot/plan.json" --output-format text >&2 \
             || die "ADR anchor verification failed for $revision; commit left local"
-        [[ $(git -C "$wt" rev-parse "refs/heads/$branch") == "$revision" ]] \
+        ref="refs/heads/$branch"
+        [[ $(git -C "$wt" rev-parse "$ref") == "$revision" ]] \
             || die "branch changed during ADR verification"
+        # A writer can still advance the branch before push resolves its source.
+        # A raw object ID has no local branch for push -u to configure.
+        git -C "$wt" push origin "$revision:$ref"
+        git -C "$wt" branch --set-upstream-to="refs/remotes/origin/$branch" -- "$branch" >&2
+        [[ $(git -C "$wt" rev-parse "$ref") == "$revision" ]] \
+            || die "local branch changed during push; draft not opened"
+        remote_head=$(git -C "$wt" ls-remote --refs origin "$ref")
+        [[ "$remote_head" == "$revision"$'\t'"$ref" ]] \
+            || die "remote branch changed after push; draft not opened"
+    else
+        git -C "$wt" push -u origin "$branch"
     fi
-    git -C "$wt" push -u origin "$branch"
     # From the worktree, and with --head: gh otherwise takes the head branch
     # and its gh-merge-base (the PR's base) from the caller's checkout.
     body=$(cd "$(dirname "$body")" && pwd)/$(basename "$body")

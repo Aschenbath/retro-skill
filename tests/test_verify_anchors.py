@@ -123,6 +123,33 @@ class VerifyAnchorsTest(unittest.TestCase):
                 self.assertTrue(self.errors())
                 self.assertTrue(self.repo.report(["src/a.py"])["changed_hits"])
 
+    def test_hash_in_literal_filename_takes_priority_over_fragment(self):
+        path = "src/topic#1.py"
+        self.repo.write(path)
+        self.item["files"] = [path]
+        self.write_adr(f"`{path}`")
+        for prefix_exists in (False, True):
+            with self.subTest(prefix_exists=prefix_exists):
+                if prefix_exists:
+                    self.repo.write("src/topic")
+                report = self.repo.report(["src/topic", path])
+                self.assertEqual(report["records"][0]["missing"], [])
+                self.assertEqual(
+                    [hit["file"] for hit in report["changed_hits"]], [path]
+                )
+                self.assertEqual(self.errors(), "")
+
+    def test_absent_hash_filename_retains_legacy_fragment_semantics(self):
+        path = "src/[slug].py"
+        self.repo.write(path)
+        self.write_adr(f"`{path}#symbol`")
+        report = self.repo.report(["src/s.py", path, f"{path}#symbol"])
+        self.assertEqual(report["records"][0]["missing"], [])
+        self.assertEqual(report["records"][0]["literal"], [f"{path}#symbol"])
+        self.assertEqual([hit["file"] for hit in report["changed_hits"]], [path])
+        self.item["files"] = [path]
+        self.assertIn("unexpected Touches", self.errors())
+
     def test_exact_filename_with_brackets(self):
         route = "src/[slug].py"
         self.repo.write(route)

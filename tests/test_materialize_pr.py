@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -266,6 +268,10 @@ class MaterializePrTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ADR anchor verification passed", result.stderr)
+        self.assertEqual(
+            git("-C", str(wt), "rev-parse", "--abbrev-ref", "@{upstream}"),
+            "origin/feat/adr",
+        )
         self.assertTrue(
             result.stdout.endswith("https://github.com/example/demo/pull/1\n")
         )
@@ -273,6 +279,94 @@ class MaterializePrTest(unittest.TestCase):
         self.assertEqual(fake_uv.unsafe(self.bin), [])
         args = fake_uv.calls(self.bin)[-1][1]
         self.assertFalse(Path(args[args.index("--verify-anchors") + 1]).parent.exists())
+
+    def test_push_cannot_send_a_child_created_after_the_last_branch_check(self):
+        wt = self._adr_worktree()
+        # Advance HEAD immediately before the real Git process resolves its refspec.
+        self.env["REAL_GIT"] = str(shutil.which("git"))
+        wrapper = self.bin / "git"
+        wrapper.write_text(
+            '#!/bin/sh\nset -e\nif [ "$3" = push ]; then\n'
+            '  "$REAL_GIT" -C "$2" commit --no-gpg-sign --allow-empty -m unverified\n'
+            'fi\nexec "$REAL_GIT" "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        result = self._run(
+            "finish", str(wt), "adr", "body.md", "AGENTS.md", "docs", "src/x.py"
+        )
+        self.assertIn("ADR anchor verification passed", result.stderr)
+        self.assertEqual(
+            git("-C", str(self.remote), "rev-parse", "refs/heads/feat/adr"),
+            git("-C", str(wt), "rev-parse", "HEAD^"),
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse(self.gh_log.exists())
+
+    def test_remote_branch_change_after_push_blocks_draft(self):
+        wt = self._adr_worktree()
+        hook = self.remote / "hooks/post-receive"
+        hook.write_text(
+            "#!/bin/sh\ngit update-ref refs/heads/feat/adr refs/heads/main\n"
+        )
+        hook.chmod(0o755)
+        result = self._run(
+            "finish", str(wt), "adr", "body.md", "AGENTS.md", "docs", "src/x.py"
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("remote branch changed", result.stderr)
+        self.assertFalse(self.gh_log.exists())
+
+    def test_documented_recovery_rechecks_retained_commit_after_plan_fix(self):
+        wt = self._adr_worktree()
+        plan = Path(self.env["MATERIALIZE_PR_ADR_PLAN"])
+        valid = plan.read_bytes()
+        plan.write_bytes(b"{")
+        result = self._run(
+            "finish", str(wt), "adr", "body.md", "AGENTS.md", "docs", "src/x.py"
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        revision = git("-C", str(wt), "rev-parse", "HEAD")
+        self.assertIn(revision, result.stderr)
+        guide = SCRIPT.parent.parent / "references/patch-workflow.md"
+        heading = "### Recover after correcting only the plan"
+        section = guide.read_text(encoding="utf-8").split(heading)[1]
+        recovery = section.split("```bash\n")[1].split("```")[0]
+        self.env.pop("MATERIALIZE_PR_ADR_PLAN")
+        self.env.update(
+            PY=sys.executable,
+            CLAUDE_SKILL_DIR=str(SCRIPT.parent.parent),
+            repo=str(wt),
+            sha=revision,
+            plan=str(plan),
+            branch="feat/adr",
+            title="adr",
+            slug="example/demo",
+            body=str(self.tmp / "body.md"),
+        )
+
+        def retry():
+            with tempfile.TemporaryDirectory() as tmp:
+                return subprocess.run(
+                    ["bash", "-c", recovery],
+                    cwd=wt,
+                    env={**self.env, "tmp": tmp},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+        self.assertNotEqual(retry().returncode, 0)
+        self.assertFalse(self.gh_log.exists())
+        self.assertEqual(
+            git("-C", str(self.remote), "branch", "--list", "feat/adr"), ""
+        )
+        plan.write_bytes(valid)
+        recovered = retry()
+        self.assertEqual(recovered.returncode, 0, recovered.stderr)
+        self.assertEqual(
+            git("-C", str(self.remote), "rev-parse", "refs/heads/feat/adr"), revision
+        )
+        self.assertIn("arg=--draft", self.gh_log.read_text())
 
     def test_untracked_anchor_and_staged_policy_do_not_allow_a_push(self):
         wt = self._adr_worktree()

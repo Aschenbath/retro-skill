@@ -52,9 +52,10 @@ the repository), on one line, wrapped, or as a list below the field:
 
 A path is relative to the repository root, also with a leading slash. It may
 name a file, a directory (everything below it) or a glob, where * and ? stay
-within one directory and ** spans directories. A `#Symbol` suffix is accepted
-and ignored, and so is a YAML comment. A path that exists as written is not
-read as a glob. An ADR needs a recognized binding status. An AGENTS.md
+within one directory and ** spans directories. An existing path takes priority
+over glob expansion and a legacy `#Symbol` suffix. Otherwise that suffix is
+ignored, as is a YAML comment. An ADR needs a recognized binding status.
+An AGENTS.md
 rule binds unless its status starts with superseded,
 deprecated, rejected, withdrawn, retired, proposed or draft, or a German
 form of these. Lines inside
@@ -608,31 +609,39 @@ def _glob_matches(repo: Path, pattern: str) -> bool:
 
 
 def _exists_as_written(repo: Path, touch: str) -> bool:
-    """Whether the anchor names an existing path without glob expansion."""
-    p = _anchor_path(touch)
+    """Whether the complete path exists without fragment or glob expansion."""
+    p = _strip_dot_slash(touch) or touch
     if ".." in Path(p).parts:
         return False
     target = _inside(repo, p)
     return target is not None and target.exists()
 
 
+def _literal_anchor(repo: Path, touch: str) -> str | None:
+    """Prefer a real hash in the name, then try the legacy fragment target."""
+    if _exists_as_written(repo, touch):
+        return touch
+    if "#" in touch and _exists_as_written(repo, _anchor_path(touch)):
+        return _anchor_path(touch)
+    return None
+
+
 def anchor_exists(repo: Path, touch: str) -> bool:
-    """Whether the anchored path exists below the root; an anchor outside it,
-    also through a symbolic link, counts as gone. A path that exists as
-    written (a route file such as app/[slug]/page.tsx) is not read as a glob."""
+    """Resolve literal anchors inside the root before attempting a glob."""
+    return _literal_anchor(repo, touch) is not None or _glob_exists(repo, touch)
+
+
+def _glob_exists(repo: Path, touch: str) -> bool:
     p = _anchor_path(touch)
     if ".." in Path(p).parts:
         return False
-    target = _inside(repo, p)
-    if target is not None and target.exists():
-        return True
     return any(c in p for c in GLOB_CHARS) and _glob_matches(repo, p)
 
 
 def anchor_covers(touch: str, changed: str, literal: bool = False) -> bool:
     """Whether a changed path is the anchor, lies below it, or lies below a
     directory its glob names."""
-    p = _anchor_path(touch).rstrip("/")
+    p = (_strip_dot_slash(touch) if literal else _anchor_path(touch)).rstrip("/")
     c = _strip_dot_slash(changed)
     if p in ("", ".") or c == p or c.startswith(p + "/"):
         return True
@@ -1047,8 +1056,16 @@ def _check_record(repo: Path, rec: dict) -> None:
         if rec["kind"] == "rule"
         else _binding_adr(rec, rec["status"] or "")
     )
-    rec["missing"] = [t for t in rec["touches"] if not anchor_exists(repo, t)]
-    rec["literal"] = [t for t in rec["touches"] if _exists_as_written(repo, t)]
+    rec["missing"] = []
+    rec["literal"] = []
+    for touch in rec["touches"]:
+        path = _literal_anchor(repo, touch)
+        if path is not None:
+            rec["literal"].append(touch)
+            if "#" in path:
+                rec.setdefault("literal_hash_paths", []).append(touch)
+        elif not _glob_exists(repo, touch):
+            rec["missing"].append(touch)
 
 
 def collect_records(repo: Path, policy: dict) -> list[dict]:
@@ -1058,17 +1075,19 @@ def collect_records(repo: Path, policy: dict) -> list[dict]:
     return records
 
 
+def _record_covers(record: dict, changed: str) -> bool:
+    hashes = record.get("literal_hash_paths", ())
+    for touch in record["touches"]:
+        path = touch if touch in hashes else _anchor_path(touch)
+        if anchor_covers(path, changed, touch in record.get("literal", ())):
+            return True
+    return False
+
+
 def changed_hits(records: list[dict], changed: list[str]) -> list[dict]:
     hits = []
     for c in changed:
-        hit = [
-            r
-            for r in records
-            if r["active"]
-            and any(
-                anchor_covers(t, c, t in r.get("literal", ())) for t in r["touches"]
-            )
-        ]
+        hit = [r for r in records if r["active"] and _record_covers(r, c)]
         if hit:
             hits.append(
                 {

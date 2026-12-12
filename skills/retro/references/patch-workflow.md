@@ -91,6 +91,33 @@ A pass cannot detect an omitted decision or an incomplete plan. Report the
 revision, checks and any outstanding review.
 Verification grants no authority to publish or merge.
 
+### Recover after correcting only the plan
+
+If `finish` retained a signed commit and only the external plan needed
+correction, reuse the full `sha` from its failure message. Leave the commit
+unchanged. Confirm the original branch, title, PR body (including any hook
+report) and destination `slug` (`owner/repo`). With authorization to push and
+open a draft, use absolute paths for a fresh private `tmp` and the body file
+(`body`). Stop on any failure. Remove the temporary directory afterwards.
+Repeat the pre-merge check on the fetched PR head.
+
+```bash
+(
+  set -eu
+  cd -- "$tmp"
+  ref="refs/heads/$branch"
+  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/snapshot-commit.py" "$repo" "$sha"
+  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/check-decision-records.py" --repo "$tmp/tree" --verify-anchors "$plan"
+  cd -- "$repo"
+  test "$(git rev-parse "$ref")" = "$sha"
+  git push origin "$sha:$ref"
+  git branch --set-upstream-to="refs/remotes/origin/$branch" -- "$branch"
+  test "$(git rev-parse "$ref")" = "$sha"
+  test "$(git ls-remote --refs origin "$ref")" = "$sha"$'\t'"$ref"
+  gh pr create --draft --head "$branch" --repo "$slug" --title "$title" --body-file "$body"
+)
+```
+
 ## Learning identity and handoff
 
 Keep the existing `Learning-Id` across the finding, patch, PR and later

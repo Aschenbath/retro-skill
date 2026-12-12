@@ -24,7 +24,7 @@ fields below, then the sections:
 
 **Status:** Proposed | Accepted | Superseded by ADR-NNN
 **Date:** YYYY-MM-DD
-**Touches:** `path/one`, `dir/two`
+**Touches:** `skills/retro/scripts/check-decision-records.py`, `tests/test_verify_anchors.py`
 
 ## Context
 ## Decision
