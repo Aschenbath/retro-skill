@@ -69,12 +69,26 @@ cause and rerun. Change expectations only with new evidence.
 
 For `materialize-pr.sh finish`, pass `MATERIALIZE_PR_ADR_PLAN="$plan"` in
 that command's environment to repeat the check on the committed snapshot
-before push. Keep the plan out of the commit. Before merge, repeat the
-direct check on the latest PR head after all changes. Have an independent
-reviewer trace each choice to the files and check omissions, overreach,
-exceptions and adoption status against the final diff. A pass cannot detect
-an omitted decision or an incomplete plan. Report the revision, checks and
-any outstanding review. Verification grants no authority to publish or merge.
+before push. Keep the plan out of the commit.
+
+Before merge, fetch the PR head and confirm its full commit SHA (`sha`)
+matches the forge. In a fresh private temporary directory (`tmp`), create
+a clean snapshot from the fetched objects.
+
+```bash
+env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$PY" "${CLAUDE_SKILL_DIR}/scripts/snapshot-commit.py" "$repo" "$sha" "$tmp/tree"
+```
+
+On success, repeat the direct check above with `--repo "$tmp/tree"` and the same plan.
+This excludes untracked and ignored extras and avoids checkout filters.
+Remove the temporary directory afterwards. Repeat verification and review
+after any change. Require the verified SHA as the expected head when merging.
+
+Have an independent reviewer trace each choice to the files and check
+omissions, overreach, exceptions and adoption status against the final diff.
+A pass cannot detect an omitted decision or an incomplete plan. Report the
+revision, checks and any outstanding review.
+Verification grants no authority to publish or merge.
 
 ## Learning identity and handoff
 
@@ -253,7 +267,7 @@ diff and check:
   files, keeps what the fixer hooks change and appends a hook that still fails
   to the PR body, with credentials masked. A pre-commit hook installed as a
   git hook in the clone still runs at the commit, and its failure stops the
-  script before the push. It does so by itself only for a `github.com/netresearch/*` origin,
+  script before the push. It does so by itself only for a `github.com/lufox-digital/*` origin,
   because the hooks run code the target's config names; for another target
   set `MATERIALIZE_PR_HOOKS=1` once you trust that repository; the script
   says when it skipped the hooks. On the

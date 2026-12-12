@@ -483,7 +483,9 @@ For uncovered decisions, present concrete grouped proposals. Per item:
 Per destination, follow `${CLAUDE_PLUGIN_ROOT}/skills/retro/references/patch-workflow.md` and the destination-specific convention. **Patches go to source repos, never to cache.**
 
 For each new or adopted ADR, including inline records, check status and
-derive the expected files before editing. Write `**Touches:**` yourself
+derive the expected files before editing. Write `**Touches:**` yourself.
+For an organizational decision that governs no file, explain why in
+`**No governed file:**` instead
 (see **ADR status** and **ADR anchors** in `references/destination-taxonomy.md`).
 Follow **Verify ADR anchors** in `references/patch-workflow.md` before
 delivery and again on the final revision before merge.

@@ -169,13 +169,11 @@ shutil.copyfile(plan, target)
     # was already staged in the worktree stays out of it.
     git -C "$wt" commit -S --signoff -m "$title" -- "$@"
     if [[ ${MATERIALIZE_PR_ADR_PLAN+x} ]]; then
-        # A separate index excludes unrelated staged and untracked files.
+        # A checkout (even from a private index) can apply smudge filters.
         revision=$(git -C "$wt" rev-parse HEAD)
-        (
-            export GIT_INDEX_FILE="$snapshot/index"
-            git -C "$wt" read-tree "$revision"
-            git -C "$wt" checkout-index --all --prefix="$snapshot/tree/"
-        )
+        env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$py" "$(dirname "$0")/snapshot-commit.py" \
+            "$wt" "$revision" "$snapshot/tree" \
+            || die "cannot snapshot $revision for ADR verification; commit left local"
         env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --python "$py" "$(dirname "$0")/check-decision-records.py" \
             --repo "$snapshot/tree" --verify-anchors "$snapshot/plan.json" --output-format text >&2 \
             || die "ADR anchor verification failed for $revision; commit left local"

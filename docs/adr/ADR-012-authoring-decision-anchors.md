@@ -5,7 +5,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-12
-**Touches:** `skills/retro/scripts/check-decision-records.py`, `skills/retro/scripts/materialize-pr.sh`, `skills/retro/SKILL.md`, `commands/retro.md`, `skills/retro/references/destination-taxonomy.md`, `skills/retro/references/patch-workflow.md`, `docs/adr/AGENTS.md`
+**Touches:** `skills/retro/scripts/check-decision-records.py`, `skills/retro/scripts/materialize-pr.sh`, `skills/retro/scripts/snapshot-commit.py`, `skills/retro/SKILL.md`, `commands/retro.md`, `skills/retro/references/destination-taxonomy.md`, `skills/retro/references/patch-workflow.md`, `docs/adr/AGENTS.md`
 
 ## Context
 

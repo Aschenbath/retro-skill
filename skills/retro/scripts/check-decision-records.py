@@ -360,7 +360,9 @@ class _StrictLoader(yaml.BaseLoader):
         return super().construct_mapping(node, deep)
 
 
-def _frontmatter(tokens: list[Token]) -> tuple[str | None, list[str], str | None]:
+def _frontmatter(
+    tokens: list[Token], *, verify: bool = False
+) -> tuple[str | None, list[str], str | None]:
     """status, touches and a parse error from a record's YAML frontmatter."""
     if not tokens or tokens[0].type != "front_matter":
         return None, [], None
@@ -374,6 +376,8 @@ def _frontmatter(tokens: list[Token]) -> tuple[str | None, list[str], str | None
     if not isinstance(data, dict):
         return None, [], None
     fields = {str(k).lower(): v for k, v in data.items()}
+    if verify and "touches" in fields:
+        return None, [], "write Touches in the decision metadata, not frontmatter"
     status, touches = fields.get("status"), fields.get("touches") or []
     if isinstance(touches, list):
         paths = [t.strip() for t in touches if isinstance(t, str) and t.strip()]
@@ -515,8 +519,8 @@ def parse_record(text: str) -> dict:
     return _parse_tokens(_MD.parse(text))
 
 
-def _parse_tokens(tokens: list[Token]) -> dict:
-    fm_status, fm_touches, fm_error = _frontmatter(tokens)
+def _parse_tokens(tokens: list[Token], *, verify: bool = False) -> dict:
+    fm_status, fm_touches, fm_error = _frontmatter(tokens, verify=verify)
     body = _read_blocks(tokens, adr=True)
     rec = {
         "title": body["title"],
@@ -796,27 +800,70 @@ def _section_ends(
 _REASON = re.compile(rf"^{_BOLD}No governed file{_BOLD}:{_BOLD}(.*)$", re.IGNORECASE)
 
 
+def _raw_touches(tokens: list[Token], i: int, value: str, rest: list[str]) -> list[str]:
+    """Keep every character, including text the legacy code-span reader drops."""
+    if value:
+        for line in rest:
+            if _ANY_FIELD.match(line):
+                break
+            value += " " + line
+        return [value]
+    # The paragraph closes after the inline token. An empty field needs a list.
+    if (
+        rest
+        or i + 2 >= len(tokens)
+        or tokens[i + 2].type not in ("bullet_list_open", "ordered_list_open")
+    ):
+        return [""]
+    items = []
+    for token in tokens[i + 3 :]:
+        if not token.level:
+            break
+        if token.type == "inline":
+            items.append(token.content)
+    return items or [""]
+
+
 def _adr_metadata(tokens: list[Token], verify: bool) -> dict:
-    rec = _parse_tokens(tokens)
-    if not verify:
-        return rec
-    # A quoted example cannot establish status, anchors or an exception.
+    rec = _parse_tokens(tokens, verify=verify)
+    reasons = []
+    fields = []
+    # Only the opening paragraphs belong to the decision. A quoted example
+    # or subsection cannot supply its fields, even in a one-record file.
     own = []
-    depth = 0
-    for token in tokens:
+    depth = headings = 0
+    for i, token in enumerate(tokens):
         if token.type in ("blockquote_open", "blockquote_close"):
             depth += token.nesting
-        elif not depth:
+            continue
+        if depth:
+            continue
+        if token.type == "heading_open" and not token.level:
+            headings += 1
+        if headings <= 1:
             own.append(token)
-    if len(own) != len(tokens) and _parse_tokens(own) != rec:
-        rec["status_conflict"] = True
-    rec["reasons"] = [
-        " ".join(match[1].split())
-        for token in own
-        if token.type == "inline"
-        for line in token.content.splitlines()
-        if (match := _REASON.match(line.strip()))
-    ]
+        if token.type != "inline" or tokens[i - 1].type != "paragraph_open":
+            continue
+        opening = headings <= 1 and token.level == 1
+        lines = [line.strip() for line in token.content.splitlines()]
+        for j, line in enumerate(lines):
+            if opening and (reason := _REASON.match(line)):
+                reasons.append(" ".join(reason[1].split()))
+            if (
+                verify
+                and (field := _FIELD.match(line))
+                and field[1].lower() == "touches"
+            ):
+                fields.append(
+                    _raw_touches(tokens, i, field[2].strip(), lines[j + 1 :])
+                    if opening
+                    else [""]
+                )
+    if verify:
+        if len(own) != len(tokens) and _parse_tokens(own, verify=True) != rec:
+            rec["status_conflict"] = True
+        rec["touch_fields"] = fields
+    rec["reasons"] = reasons
     return rec
 
 
@@ -953,6 +1000,8 @@ def _adr_records(repo: Path, policy: dict, *, verify: bool = False) -> list[dict
             else _linked_records(tokens, fragments, policy["problems"], rel, verify)
         )
         for rec in found:
+            if not verify:
+                rec.pop("reasons")
             records.append({"path": rel, "kind": "adr", **rec})
     if policy["problems"] and policy["status"] == "no":
         policy["status"] = "inconsistent"
@@ -1199,6 +1248,20 @@ def verify_anchors(repo: Path, plan: dict) -> dict:
             errors.append(
                 f"{label}: No governed file field does not match the plan reason"
             )
+        fields = record["touch_fields"]
+        if files and (
+            len(fields) != 1
+            or any(
+                not re.fullmatch(r"`[^`]+`(?:\s*,\s*`[^`]+`)*", item)
+                for item in fields[0]
+            )
+            or re.findall(r"`([^`]+)`", ",".join(fields[0])) != record["touches"]
+        ):
+            errors.append(
+                f"{label}: use one Touches field with exact backticked files before subheadings"
+            )
+        if not files and (fields or record["touches"]):
+            errors.append(f"{label}: exception conflicts with Touches")
         if not record["active"]:
             status = (record["status"] or "").strip()
             accepted = re.sub(
@@ -1218,10 +1281,8 @@ def verify_anchors(repo: Path, plan: dict) -> dict:
         selected.append(record)
         if record["missing"]:
             errors.append(f"{label}: E8 missing anchors {record['missing']}")
-        if not files and record["touches"]:
-            errors.append(f"{label}: exception conflicts with Touches")
         for touch in record["touches"]:
-            if _anchor_path(touch) not in files or touch not in record["literal"]:
+            if touch not in files or touch not in record["literal"]:
                 errors.append(
                     f"{label}: unexpected Touches {touch!r}, use exact planned files"
                 )

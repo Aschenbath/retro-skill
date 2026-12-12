@@ -86,6 +86,43 @@ class VerifyAnchorsTest(unittest.TestCase):
             self.assertIn("unexpected E1 hit for src/control.py", self.errors())
             self.assertTrue(self.repo.report(["src/control.py"])["changed_hits"])
 
+    def test_verification_checks_the_whole_field_as_written(self):
+        for touches in (
+            "`src/a.py`, src/control.py",
+            "`src/a.py`, src/",
+            "`src/a.py`,\nsrc/control.py",
+            "\n\n- `src/a.py`, src/control.py",
+            "`/src/a.py`",
+            "`./src/a.py`",
+            "`src/a.py#frag`",
+            "`src/a.py`, `src/a.py`",
+            "`src/a.py`\n\nTouches: `src/a.py`",
+            "src/a.py",
+        ):
+            with self.subTest(touches=touches):
+                self.write_adr(touches)
+                self.assertIn("Touches", self.errors())
+                self.assertTrue(self.repo.report(["src/a.py"])["changed_hits"])
+
+    def test_standalone_metadata_cannot_come_from_a_subheading(self):
+        header = f"# {self.identity['title']}\n\nStatus: Accepted\n\n## Example\n\n"
+        self.repo.write("docs/a.md", header + "Touches: `src/a.py`")
+        self.assertIn("Touches", self.errors())
+        self.plan = {"records": [{**self.identity, "reason": "Meeting cadence"}]}
+        self.repo.write("docs/a.md", header + "No governed file: Meeting cadence")
+        self.assertTrue(self.errors())
+
+    def test_hidden_duplicate_touches_is_not_a_canonical_field(self):
+        for extra in ("---\ntouches: [src/a.py]\n---\n", "- Touches: `src/a.py`\n\n"):
+            with self.subTest(extra=extra):
+                self.repo.write(
+                    "docs/a.md",
+                    extra
+                    + f"# {self.identity['title']}\n\nStatus: Accepted\n\nTouches: `src/a.py`",
+                )
+                self.assertTrue(self.errors())
+                self.assertTrue(self.repo.report(["src/a.py"])["changed_hits"])
+
     def test_exact_filename_with_brackets(self):
         route = "src/[slug].py"
         self.repo.write(route)
@@ -113,6 +150,12 @@ class VerifyAnchorsTest(unittest.TestCase):
         self.write_adr(
             "",
             status="Accepted\n**No governed file:** Meeting  cadence governs no file",
+        )
+        self.assertIn("exception conflicts", self.errors())
+        self.repo.write(
+            "docs/a.md",
+            f"# {self.identity['title']}\n\nStatus: Accepted\n"
+            "**No governed file:** Meeting  cadence governs no file",
         )
         self.assertEqual(self.errors(), "")
         self.assertNotIn("reasons", self.repo.report()["records"][0])
@@ -145,7 +188,11 @@ class VerifyAnchorsTest(unittest.TestCase):
         field = "No governed file: Meeting cadence\n"
         self.repo.write("docs/a.md", header + field)
         self.assertEqual(self.errors(), "")
-        for invalid in ("> " + field, field + field):
+        (record,) = self.repo.report()["records"]
+        self.assertEqual(record["title"], "Chairs")
+        self.assertTrue(record["active"])
+        self.assertNotIn("reasons", record)
+        for invalid in ("> " + field, field + field, field + "Touches:"):
             self.repo.write("docs/a.md", header + invalid)
             self.assertTrue(self.errors())
 

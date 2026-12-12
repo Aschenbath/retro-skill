@@ -115,8 +115,9 @@ decisions. Process critique grants no new authority.
    team norm, a product decision) is named with its owner. Do not request the
    same permission again.
 9. Materialize per destination. For every new or adopted ADR, check status,
-   derive and write `**Touches:**` (destination-taxonomy.md) and verify before
-   delivery (patch-workflow.md). For Promote, drain the source last (verified).
+   derive and write `**Touches:**` or justify an organizational decision with
+   `**No governed file:**` (destination-taxonomy.md). Verify before delivery
+   and merge (patch-workflow.md). For Promote, drain the source last (verified).
 10. Report — with one deviation line per phase of the mode table that did not
     run as prescribed (the fast exit's single line covers Phases 2–9) (`references/workflow.md` § Report deviations). When
     proposals remain open, end with one closing question that the user answers

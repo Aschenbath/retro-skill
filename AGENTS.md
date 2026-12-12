@@ -31,6 +31,7 @@ LLM-driven session retrospection skill. Detects friction in agent sessions and m
 - `skills/retro/scripts/check-decision-records.py` — Reads the ADR declaration of a root `AGENTS.md` and the `Touches` anchors of decision records (E1, E7, E8)
 - `scripts/find-copies.py` — Development only: lists every instruction line that names a signal (ranges included) or a phrase; run it after changing one
 - `skills/retro/scripts/materialize-pr.sh` — Opens the skill-update PR against the source repo
+- `skills/retro/scripts/snapshot-commit.py` — Copies committed blobs for ADR verification before push and merge
 - `skills/retro/scripts/validate-evals.py` — Validates retro's own eval scenarios (RT-40..42)
 - `skills/retro/scripts/prepare-behavior-evals.py` — Freezes selected Markdown scenarios for native execution or the shared runner, with private grading inputs and isolated old/new fixtures
 - `skills/retro/scripts/check-eval-samples.py` — Refuses an eval retro adds or tightens without `samples` (called by `materialize-pr.sh finish`)

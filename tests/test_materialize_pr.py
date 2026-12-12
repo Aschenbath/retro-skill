@@ -291,6 +291,63 @@ class MaterializePrTest(unittest.TestCase):
         )
         self.assertFalse(self.gh_log.exists())
 
+    def test_untracked_smudge_rule_cannot_repair_a_bad_committed_anchor(self):
+        wt = self._adr_worktree()
+        git("-C", str(wt), "config", "filter.example.smudge", "sed s/bad.py/x.py/g")
+        (wt / ".gitattributes").write_text("docs/ADR-1.md filter=example\n")
+        record = wt / "docs/ADR-1.md"
+        record.write_text(record.read_text().replace("src/x.py", "src/bad.py"))
+        result = self._run(
+            "finish", str(wt), "adr", "body.md", "AGENTS.md", "docs", "src/x.py"
+        )
+        self.assertIn("src/bad.py", git("-C", str(wt), "show", "HEAD:docs/ADR-1.md"))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("commit left local", result.stderr)
+        self.assertEqual(
+            git("-C", str(self.remote), "branch", "--list", "feat/adr"), ""
+        )
+        self.assertFalse(self.gh_log.exists())
+
+    def test_snapshot_preserves_binary_paths_and_links_and_refuses_reuse(self):
+        wt = self._adr_worktree()
+        name = "src/tab\tline\nbreak"
+        data = bytes(range(256)) * 4097
+        (wt / name).write_bytes(data)
+        (wt / "link").symlink_to(name)
+        git("-C", str(wt), "add", "src", "link")
+        subprocess.run(
+            ["git", "commit", "-q", "--no-gpg-sign", "-m", "snapshot fixture"],
+            cwd=wt,
+            env=self.env,
+            check=True,
+        )
+        tree = self.tmp / "private tree"
+        command = [
+            "uv",
+            "run",
+            str(SCRIPT.with_name("snapshot-commit.py")),
+            str(wt),
+            git("-C", str(wt), "rev-parse", "HEAD"),
+            str(tree),
+        ]
+        env = {**self.env, "GIT_DIR": str(self.remote)}
+        subprocess.run(command, env=env, check=True)
+        self.assertEqual((tree / "link").readlink(), Path(name))
+        self.assertEqual((tree / name).read_bytes(), data)
+        (tree / name).write_text("keep")
+        again = subprocess.run(command, env=env, capture_output=True, check=False)
+        self.assertNotEqual(again.returncode, 0)
+        self.assertEqual((tree / name).read_text(), "keep")
+
+    def test_export_ignore_does_not_hide_a_committed_record(self):
+        wt = self._adr_worktree()
+        (wt / "docs/.gitattributes").write_text("ADR-1.md export-ignore\n")
+        result = self._run(
+            "finish", str(wt), "adr", "body.md", "AGENTS.md", "docs", "src/x.py"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ADR anchor verification passed", result.stderr)
+
     def test_commit_hook_can_invalidate_an_otherwise_valid_record(self):
         wt = self._adr_worktree()
         hook = self.tmp / "project/.bare/hooks/pre-commit"
