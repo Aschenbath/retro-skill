@@ -259,6 +259,22 @@ def _dir_key(rest: str, codes: list[str], links: list[str]) -> str:
     return _strip_dot_slash(first.strip().rstrip(".,;")).rstrip("/")
 
 
+def _decision_entries(
+    repo: Path, directory: Path, problems: list[str]
+) -> list[Path] | None:
+    """Missing optional roots are normal. Report an inaccessible root once."""
+    try:
+        return sorted(directory.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        rel = directory.relative_to(repo).as_posix()
+        problem = f"could not list ADR directory {rel}/ ({type(exc).__name__})"
+        if problem not in problems:
+            problems.append(problem)
+        return None
+
+
 def _check_adr_dir(target: str, repo: Path) -> tuple[str | None, list[str]]:
     """The directory a yes-declaration names, and what the repository says about it."""
     if not target:
@@ -269,9 +285,13 @@ def _check_adr_dir(target: str, repo: Path) -> tuple[str | None, list[str]]:
         return adr_dir, [
             f"the declared ADR directory {adr_dir} lies outside the repository"
         ]
-    if not d.is_dir():
-        return adr_dir, [f"the declared ADR directory {adr_dir} does not exist"]
-    if not any(p.name.lower() == "agents.md" for p in d.iterdir()):
+    problems: list[str] = []
+    entries = _decision_entries(repo, d, problems)
+    if entries is None:
+        return adr_dir, problems or [
+            f"the declared ADR directory {adr_dir} does not exist"
+        ]
+    if not any(p.name.lower() == "agents.md" for p in entries):
         return adr_dir, [
             f"the declared ADR directory {adr_dir} has no {AGENTS_MD} of its own"
         ]
@@ -999,8 +1019,8 @@ def _directory_sources(repo: Path, policy: dict) -> dict[Path, set[str]]:
     # A missing guide does not hide records. Conflicts leave both sources unset.
     sources: dict[Path, set[str]] = {}
     directory = _inside(repo, policy["adr_dir"]) if policy["adr_dir"] else None
-    if directory and directory.is_dir():
-        for path in sorted(directory.iterdir()):
+    if directory:
+        for path in _decision_entries(repo, directory, policy["problems"]) or []:
             if not _is_record_file(path):
                 continue
             target = _inside(repo, path.relative_to(repo).as_posix())
@@ -1127,8 +1147,10 @@ def _rst_records(repo: Path, policy: dict) -> list[dict]:
         return []
     records = []
     directories = {_inside(repo, root) for root in roots}
-    for directory in sorted(d for d in directories if d and d.is_dir()):
-        for path in sorted(directory.glob("*.rst")):
+    for directory in sorted(d for d in directories if d):
+        for path in _decision_entries(repo, directory, policy["problems"]) or []:
+            if path.suffix.lower() != ".rst":
+                continue
             try:
                 record = _rst_record(repo, path)
             except OSError as exc:

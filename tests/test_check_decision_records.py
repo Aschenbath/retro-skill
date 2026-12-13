@@ -302,6 +302,29 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("Documentation/Adr/Adr001Private.rst", cdr._text(report))
         self.assertIn("PermissionError", json.dumps(report))
 
+    def test_unreadable_directory_keeps_other_inventory_and_e7(self):
+        self.repo.write(
+            "Documentation/Adr/Adr001Choice.rst", "ADR-001: Choice\n==============="
+        )
+        sealed = self.repo.write("Documentation/Developer/Adr/Index.rst").parent
+        listing = Path.iterdir
+
+        def denied(path):
+            if path == sealed:
+                raise PermissionError("access denied")
+            return listing(path)
+
+        for declaration, count in (
+            ("", 1),
+            ("Review ADRs in `Documentation/Developer/Adr/`", 0),
+        ):
+            self.repo.write("AGENTS.md", declaration)
+            with patch.object(Path, "iterdir", denied):
+                report = self.repo.report()
+            self.assertEqual(signals(report), ["E7"])
+            self.assertEqual(report["summary"]["adr_records"], count)
+            self.assertIn("PermissionError", cdr._text(report))
+
     def test_rst_inventory_respects_no_conflicts_and_confinement(self):
         path = self.repo.write(
             "Documentation/Adr/Adr001Choice.rst", "ADR-001: Choice\n================"
