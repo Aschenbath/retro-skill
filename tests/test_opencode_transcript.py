@@ -496,6 +496,8 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(SystemExit, "no session carries"):
                 adapter.find_session(readonly, "private reasoning")
+            with self.assertRaisesRegex(SystemExit, "no session carries"):
+                adapter.find_session(readonly, "cross-session leak")
             with self.assertRaises(sqlite3.OperationalError):
                 readonly.execute("CREATE TABLE attempted_write (x)")
 
