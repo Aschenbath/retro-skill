@@ -22,7 +22,11 @@ TWO SCHEMAS, chosen per session by which table holds its rows:
 
   · V2 (opencode 2.x): `session_v2` + `session_message`, one row per message,
     ordered by `seq`. The role is the `type` COLUMN — `data` carries no `role` —
-    and an assistant's blocks sit in `data.content[]`;
+    and an assistant's blocks sit in `data.content[]` on older 2.x versions.
+    From OpenCode 2.4, assistant blocks are separate `session_part` rows
+    ordered by `ordinal` for each message, with `data.content[]` left empty.
+    Checked against a real session recorded as OpenCode 2.4.4 on 2026-12-13:
+    the regression test contains redacted text and shell parts from that session;
   · legacy (opencode 1.x): `message` + `part`, the role in `message.data` and the
     blocks in `part.data`, one row each.
 
@@ -58,7 +62,17 @@ its input as a partial JSON STRING, which the detector would call `.get` on.
 A `running` or `streaming` call gets no result, and neither does a
 `tool.interrupted` error, which is how 2.x copies a 1.x call that was still
 running at the upgrade. The other row types (`synthetic`, `shell`,
-`compaction`, `system`, …) are not rendered.
+`compaction`, `system`, …) are not rendered — with one exception. A
+`synthetic` row whose `metadata.openchamberContext.kind` is `chat-quote` is
+the human's reply to a selected fragment of an earlier message (OpenChamber's
+quote reply); opencode did not inject that text, the user typed it, so it is
+rendered as user text. The structured `openchamberContext.text` is the reply;
+the wrapper's selected text belongs to another message and is not user input.
+The row shape was checked on 2026-12-12 with OpenCode 2.5.1 and OpenChamber
+2.9.1; the test uses synthetic replacements for all private text. Measured on
+2026-11-26: 59 of 98 owner messages of one
+session were stored this way, and dropping them hid the owner's corrections
+from the detector.
 
 TOOL NAMES. opencode names its tools `bash` (1.x) or `shell` (2.x), `read`,
 `edit`, … and its file tools take `filePath` (1.x) or `path` (2.x); the
@@ -248,9 +262,20 @@ def render(conn: sqlite3.Connection, session_id: str) -> list[str]:
     # the rows the adapter goes on to read.
     if schema is None:
         raise SystemExit(f"opencode-transcript: no messages for session {session_id!r}")
-    if schema == "v2":
-        return _render_v2(conn, session_id)
-    return _render_legacy(conn, session_id)
+    # A render reads messages and parts in separate queries. One read
+    # transaction gives them one snapshot of a WAL database, so a turn that a
+    # running opencode commits between the queries cannot appear without its
+    # parts.
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN")
+    try:
+        if schema == "v2":
+            return _render_v2(conn, session_id)
+        return _render_legacy(conn, session_id)
+    finally:
+        if own:
+            conn.rollback()
 
 
 def _iso_timestamp(value: Any) -> Any:
@@ -543,20 +568,67 @@ def _cached_timeline(
     return timelines[session_id]
 
 
+def _is_chat_quote(data: dict) -> bool:
+    """Is this `synthetic` row the human's reply to a selected fragment?
+
+    OpenChamber stores a reply written to a selected fragment of an earlier
+    message as a `synthetic` row with `metadata.openchamberContext.kind ==
+    "chat-quote"`. opencode did not inject that text; the user typed it.
+    """
+    # A malformed row must not break the render: anything but dicts reads as "no".
+    metadata = data.get("metadata")
+    context = metadata.get("openchamberContext") if isinstance(metadata, dict) else None
+    return isinstance(context, dict) and context.get("kind") == "chat-quote"
+
+
+def _v2_user_text(role: str, data: dict) -> str | None:
+    """Return only human-authored text, never the surrounding quote wrapper."""
+    if role == "user":
+        text = data.get("text")
+    elif role == "synthetic" and _is_chat_quote(data):
+        text = data["metadata"]["openchamberContext"].get("text")
+    else:
+        return None
+    return text if isinstance(text, str) else None
+
+
+def _v2_parts(conn: sqlite3.Connection, session_id: str) -> dict[str, list[dict]]:
+    """Read separately stored assistant blocks in ordinal order when present."""
+    parts: dict[str, list[dict]] = {}
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part'"
+    ).fetchone():
+        return parts
+    for message_id, raw in conn.execute(
+        "SELECT message_id, data FROM session_part WHERE session_id=? ORDER BY message_id, ordinal",
+        (session_id,),
+    ):
+        parts.setdefault(message_id, []).append(json.loads(raw))
+    return parts
+
+
 def _render_v2(conn: sqlite3.Connection, session_id: str) -> list[str]:
     timelines: dict = {}
     lines: list[str] = []
-    for role, data, timestamp, seq in conn.execute(
-        "SELECT type, data, time_created, seq FROM session_message WHERE session_id=? ORDER BY seq",
+    parts = _v2_parts(conn, session_id)
+    for message_id, role, data, timestamp, seq in conn.execute(
+        "SELECT id, type, data, time_created, seq FROM session_message WHERE session_id=? ORDER BY seq",
         (session_id,),
     ).fetchall():
         data = json.loads(data)
-        if role == "user":
-            lines.extend(_events("user", _text(data.get("text")), [], timestamp))
-        elif role == "assistant":
+        if role == "assistant":
             directory, _ = _directory_at(conn, session_id, seq, timelines)
+            if message_id in parts:
+                # As opencode's own reader (`withParts` in history.ts) does:
+                # the parts, then any inline content an older build wrote to
+                # the message after its parts were split.
+                data["content"] = parts[message_id] + (data.get("content") or [])
             blocks, results = _v2_assistant(data, directory)
             lines.extend(_events("assistant", blocks, results, timestamp))
+        else:
+            lines.extend(
+                _events("user", _text(_v2_user_text(role, data)), [], timestamp)
+            )
     return lines
 
 
