@@ -93,12 +93,6 @@ sqlite3 "file:$HOME/.local/share/opencode/opencode.db?mode=ro" ".backup $M/home/
 
 After any 2.x start against the copy, every migrated session is in both schemas under one id, so `render()` reads it from V2 while `_render_legacy()` still reads the old rows. Comparing the two per session shows what the migration changed. Compare tool calls by id, not by position, because the migration drops some calls (subagent `task` calls) and shifts later positions. Record the real database's hash, size and mtime before the test and compare them afterwards. The copy holds the user's session contents: delete it when done.
 
-## OpenCode 2.5.1: split message parts
+## Split message parts (OpenCode 2.4 and later)
 
-If the database contains both session_message and session_part, assistant
-text and tool events may live in session_part, not in inline content. Match
-both the session ID and message ID. Order by message sequence and part ordinal.
-Use the split text/tool events once when present and otherwise retain the
-inline fallback. Reasoning, injected messages, and other unsupported event
-types are not rendered as evidence. Point the adapter at a live database only
-when authorized and read-only. Do not retain or export rendered private transcripts.
+From OpenCode 2.4 an assistant message keeps its text and tool blocks as `session_part` rows ordered by `ordinal` and leaves `data.content[]` empty; the table exists since 2.3.2, where the `experimental.part_rows` setting turns it on. The adapter reads the parts of each message in ordinal order, takes a part's type from the `type` column, and appends any inline content an older build wrote after the split, as opencode's own reader (`withParts` in `packages/core/src/session/history.ts`) does. Reasoning parts are not rendered, and `--match` searches only the `text` and `tool` parts of assistant messages. The layout was checked against a real OpenCode 2.4.4 session on 2026-12-13; `tests/test_opencode_transcript.py` carries a redacted excerpt of it.

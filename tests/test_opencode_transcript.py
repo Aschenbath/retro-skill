@@ -420,11 +420,9 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
     def _render(self, session_id: str = "ses_v2") -> list[str]:
         return adapter.render(adapter._connect(self.db), session_id)
 
-    def test_v25_split_parts_restore_order_and_do_not_duplicate_inline_blocks(
-        self,
-    ) -> None:
-        # opencode 2.5.1 carries the assistant parts in a separate per-message
-        # relation. This session also contains both a split and an inline turn.
+    def test_v2_split_parts_render_in_order_before_inline_content(self) -> None:
+        # The parts carry no `type` in `data`: the column supplies it. The
+        # message also holds inline content, which follows its parts.
         conn = sqlite3.connect(self.db)
         conn.execute(
             "CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER,"
@@ -452,7 +450,6 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
                 "error": {"type": "unknown", "message": "test failed"},
             },
         )
-        del call["id"]  # the relational call_id is a lossless fallback
         for i, session, kind, call_id, data in [
             (3, "ses_v2", "text", None, {"text": "second"}),
             (2, "ses_v2", "tool", "split-call", call),
@@ -476,7 +473,17 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
                 "running the tests",
                 "split marker_one",
                 "second",
+                "not another copy",
             ],
+        )
+        split_types = [
+            b.get("text", b["type"])
+            for b in blocks
+            if b.get("id") == "split-call"
+            or b.get("text") in ("split marker_one", "second", "not another copy")
+        ]
+        self.assertEqual(
+            split_types, ["split marker_one", "tool_use", "second", "not another copy"]
         )
         use = next(b for b in blocks if b.get("id") == "split-call")
         result = next(b for b in blocks if b.get("tool_use_id") == "split-call")
