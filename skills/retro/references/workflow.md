@@ -635,7 +635,8 @@ deviation line, like any other skipped phase.
 `--since-command retro` blanks every event before the last `/retro`
 invocation and keeps the turn numbers. An invocation counts only at the start
 of a user message: Claude Code's expansion (plugin namespaces such as
-`/retro:retro` included), a typed `/retro`, or a Codex skill link such as
+`/retro:retro` included), a typed `/retro` or `$retro` in OpenCode/OpenChamber,
+or a Codex skill link such as
 `[$retro:retro](/path/to/SKILL.md)` with an absolute local path. If the next
 event injects a skill, its name and path must match the human link.
 Quoted links and indented code examples do not move the start. The

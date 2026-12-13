@@ -23,6 +23,7 @@ import tempfile
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
+from unittest import mock
 
 
 def _load(name: str, filename: str):
@@ -419,7 +420,9 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
     def _render(self, session_id: str = "ses_v2") -> list[str]:
         return adapter.render(adapter._connect(self.db), session_id)
 
-    def test_v25_split_parts_restore_order_and_do_not_duplicate_inline_blocks(self) -> None:
+    def test_v25_split_parts_restore_order_and_do_not_duplicate_inline_blocks(
+        self,
+    ) -> None:
         # opencode 2.5.1 carries the assistant parts in a separate per-message
         # relation. This session also contains both a split and an inline turn.
         conn = sqlite3.connect(self.db)
@@ -431,13 +434,24 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
         split_id = "msg_split_ses_v2"
         conn.execute(
             "INSERT INTO session_message VALUES (?,?,?,?,?,?,?)",
-            (split_id, "ses_v2", "assistant", 7, 80, 81,
-             json.dumps(_v2_assistant({"type": "text", "text": "not another copy"}))),
+            (
+                split_id,
+                "ses_v2",
+                "assistant",
+                7,
+                80,
+                81,
+                json.dumps(_v2_assistant({"type": "text", "text": "not another copy"})),
+            ),
         )
-        call = _v2_tool("split-call", {
-            "status": "error", "input": {"command": "pytest"},
-            "error": {"type": "unknown", "message": "test failed"},
-        })
+        call = _v2_tool(
+            "split-call",
+            {
+                "status": "error",
+                "input": {"command": "pytest"},
+                "error": {"type": "unknown", "message": "test failed"},
+            },
+        )
         del call["id"]  # the relational call_id is a lossless fallback
         for i, session, kind, call_id, data in [
             (3, "ses_v2", "text", None, {"text": "second"}),
@@ -446,21 +460,33 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
             (0, "ses_v2", "reasoning", None, {"text": "private reasoning"}),
             (4, "foreign", "text", None, {"text": "cross-session leak"}),
         ]:
-            conn.execute("INSERT INTO session_part VALUES (?,?,?,?,?,?,?,?)",
-                         (split_id, session, i, kind, call_id, 80, 81, json.dumps(data)))
+            conn.execute(
+                "INSERT INTO session_part VALUES (?,?,?,?,?,?,?,?)",
+                (split_id, session, i, kind, call_id, 80, 81, json.dumps(data)),
+            )
         conn.commit()
         conn.close()
 
         blocks = _blocks(self._render())
         texts = [b["text"] for b in blocks if b["type"] == "text"]
-        self.assertEqual(texts, ["please fix the parser", "running the tests", "split marker_one", "second"])
+        self.assertEqual(
+            texts,
+            [
+                "please fix the parser",
+                "running the tests",
+                "split marker_one",
+                "second",
+            ],
+        )
         use = next(b for b in blocks if b.get("id") == "split-call")
         result = next(b for b in blocks if b.get("tool_use_id") == "split-call")
         self.assertEqual(use["input"]["command"], "pytest")
         self.assertEqual(result["content"], "test failed")
         self.assertTrue(result["is_error"])
         with adapter._connect(self.db) as readonly:
-            self.assertEqual(adapter.find_session(readonly, "split marker_one"), "ses_v2")
+            self.assertEqual(
+                adapter.find_session(readonly, "split marker_one"), "ses_v2"
+            )
             with self.assertRaisesRegex(SystemExit, "no session carries"):
                 adapter.find_session(readonly, "private reasoning")
             with self.assertRaises(sqlite3.OperationalError):
@@ -490,6 +516,236 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
         self.assertEqual(
             adapter.find_session(adapter._connect(self.db), "fix the parser"), "ses_v2"
         )
+
+    def test_a_chat_quote_reply_is_rendered_as_user_text(self) -> None:
+        """OpenChamber keeps the human's reply to a selected fragment in a `synthetic`
+        row whose `metadata.openchamberContext.kind` is `chat-quote`. Its text is
+        typed by the user: dropping it with the other synthetic rows lost 59 of 98
+        owner messages in one measured session, so the detector never saw those
+        corrections. A synthetic row without that kind stays dropped."""
+        _v2_database(
+            self.db,
+            rows=[
+                (
+                    "q1",
+                    "user",
+                    1,
+                    {"text": "new posts are broken", "time": {"created": 1}},
+                ),
+                (
+                    "q2",
+                    "synthetic",
+                    2,
+                    {
+                        "metadata": {
+                            "openchamberContext": {
+                                "kind": "chat-quote",
+                                "text": "only at build",
+                            }
+                        },
+                        "text": (
+                            "The user selected this fragment of an earlier message:\n"
+                            "> quote\n\nThe user wrote this to you about it:\nonly at build"
+                        ),
+                        "time": {"created": 2},
+                    },
+                ),
+                (
+                    "q3",
+                    "synthetic",
+                    3,
+                    {"text": "injected by the harness", "time": {"created": 3}},
+                ),
+                # Malformed metadata must not break the render either.
+                ("q4", "synthetic", 4, {"metadata": "not a dict", "text": "x"}),
+            ],
+            session_id="ses_quote",
+        )
+
+        lines = self._render("ses_quote")
+        self.assertEqual([json.loads(line)["type"] for line in lines], ["user", "user"])
+        self.assertTrue(_blocks(lines)[1]["text"].endswith("only at build"))
+
+        # The consumer contract: the detector counts the reply as a user message.
+        out = self.dir / "quote.jsonl"
+        out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        run = subprocess.run(
+            [
+                sys.executable,
+                str(Path(detector.__file__)),
+                "--transcript-file",
+                str(out),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout)["user_messages"], 2)
+
+    def test_chat_quote_uses_only_the_real_human_reply(self) -> None:
+        _v2_database(
+            self.db,
+            rows=[
+                (
+                    "q",
+                    "synthetic",
+                    1,
+                    {
+                        "metadata": {
+                            "openchamberContext": {
+                                "kind": "chat-quote",
+                                "quote": "<system-reminder> ERROR",
+                                "text": "ok, thanks",
+                                "messageId": "redacted",
+                                "anchor": {
+                                    "text": "<system-reminder> ERROR",
+                                    "start": 0,
+                                },
+                            }
+                        },
+                        "text": "The user selected this fragment of an earlier message:\n> <system-reminder> ERROR\n\nThe user wrote this to you about it:\nok, thanks",
+                    },
+                ),
+                ("injected", "synthetic", 2, {"text": "<system-reminder> hidden"}),
+            ],
+            session_id="ses_quote",
+        )
+        events = [json.loads(line) for line in self._render("ses_quote")]
+        self.assertEqual(detector.extract_user_texts(events), [(0, "ok, thanks")])
+
+    def test_v2_assistant_parts_stored_separately_are_rendered(self) -> None:
+        _v2_database(
+            self.db,
+            rows=[("m", "assistant", 1, {"content": []})],
+            session_id="ses_parts",
+        )
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT)"
+        )
+        # Redacted excerpt of two session_part rows from a real OpenCode
+        # 2.4.4 session checked on 2026-12-13. Original ordinals and JSON
+        # fields are preserved; text, call ID, input and timestamps are
+        # replaced. The private reasoning part at ordinal 0 is omitted.
+        parts = [
+            (1, {"type": "text", "text": "redacted assistant text"}),
+            (
+                2,
+                {
+                    "type": "tool",
+                    "id": "call1",
+                    "name": "shell",
+                    "executed": False,
+                    "state": {
+                        "status": "completed",
+                        "input": {"command": "printf example", "timeout": 1000},
+                        "content": [{"type": "text", "text": "example"}],
+                        "metadata": {
+                            "status": "completed",
+                            "truncated": False,
+                            "exit": 0,
+                        },
+                    },
+                    "time": {"created": 1, "ran": 2, "completed": 3},
+                },
+            ),
+        ]
+        # Insert out of order so the assertion tests ORDER BY ordinal.
+        for ordinal, data in reversed(parts):
+            conn.execute(
+                "INSERT INTO session_part VALUES (?, ?, ?, ?, ?)",
+                ("m_ses_parts", "ses_parts", ordinal, data["type"], json.dumps(data)),
+            )
+        conn.commit()
+        conn.close()
+        events = [json.loads(line) for line in self._render("ses_parts")]
+        self.assertEqual([e["type"] for e in events], ["assistant", "user"])
+        self.assertEqual(
+            [b["type"] for b in events[0]["message"]["content"]], ["text", "tool_use"]
+        )
+        text, use = events[0]["message"]["content"]
+        self.assertEqual(text["text"], "redacted assistant text")
+        self.assertEqual(use["id"], "call1")
+        self.assertEqual(use["name"], "Bash")
+        self.assertEqual(use["input"]["command"], "printf example")
+        result = events[1]["message"]["content"][0]
+        self.assertEqual(result["tool_use_id"], use["id"])
+        self.assertEqual(result["content"], "example")
+        self.assertFalse(result["is_error"])
+
+    def test_v2_inline_content_after_split_parts_is_kept(self) -> None:
+        # An older build can write inline content to a message whose parts
+        # were already split; opencode reads the parts, then that content.
+        _v2_database(
+            self.db,
+            rows=[
+                (
+                    "m",
+                    "assistant",
+                    1,
+                    {"content": [{"type": "text", "text": "inline after split"}]},
+                )
+            ],
+            session_id="ses_mixed",
+        )
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO session_part VALUES (?, ?, ?, ?, ?)",
+            (
+                "m_ses_mixed",
+                "ses_mixed",
+                1,
+                "text",
+                json.dumps({"type": "text", "text": "split part"}),
+            ),
+        )
+        conn.commit()
+        conn.close()
+        texts = [b["text"] for b in _blocks(self._render("ses_mixed"))]
+        self.assertEqual(texts, ["split part", "inline after split"])
+
+    def test_v2_render_reads_messages_and_parts_from_one_snapshot(self) -> None:
+        _v2_database(
+            self.db,
+            rows=[
+                ("m", "assistant", 1, {"content": [{"type": "text", "text": "early"}]})
+            ],
+            session_id="ses_snap",
+        )
+        writer = sqlite3.connect(self.db)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute(
+            "CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT)"
+        )
+        writer.commit()
+        original = adapter._v2_parts
+
+        def parts_then_commit(conn, session_id):
+            parts = original(conn, session_id)
+            # A running opencode commits the next turn between the two reads.
+            writer.execute(
+                "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "late",
+                    "ses_snap",
+                    "assistant",
+                    2,
+                    10,
+                    10,
+                    json.dumps({"content": [{"type": "text", "text": "late"}]}),
+                ),
+            )
+            writer.commit()
+            return parts
+
+        with mock.patch.object(adapter, "_v2_parts", parts_then_commit):
+            texts = [b["text"] for b in _blocks(self._render("ses_snap"))]
+        writer.close()
+        self.assertEqual(texts, ["early"])
 
     def test_v2_rows_render_in_seq_order_with_role_from_the_type_column(self) -> None:
         texts = [b["text"] for b in _blocks(self._render()) if b["type"] == "text"]

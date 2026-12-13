@@ -512,8 +512,8 @@ def last_command_event(events: list[dict[str, Any]], name: str) -> int | None:
       - Claude Code's expansion, `<command-message>…</command-message>` then
         `<command-name>/NAME</command-name>`; a plugin command carries its
         namespace (`/retro:retro`);
-      - the typed command as plain text, `/NAME` followed by whitespace or the
-        end;
+      - the typed command as plain text, `/NAME` or `$NAME` followed by
+        whitespace or the end;
       - a Codex skill link, such as `[$plugin:NAME](/path/to/SKILL.md)`, with
         a local absolute path and the same trailing boundary. If the next
         event injects a skill, its name and path must match the human link.
@@ -523,7 +523,7 @@ def last_command_event(events: list[dict[str, Any]], name: str) -> int | None:
     anywhere in the transcript.
     NAME must match COMMAND_NAME; the caller checks that.
     """
-    ns = r"/(?:[\w.-]+:)?" + re.escape(name)
+    ns = r"[/$](?:[\w.-]+:)?" + re.escape(name)
     expansion = re.compile(
         r"\A\s*(?:<command-message>[^<]*</command-message>\s*)?"
         r"<command-name>" + ns + r"</command-name>"
@@ -2963,7 +2963,7 @@ def main() -> int:
         if since_event is None:
             # An empty finding list here would read as "the run was clean".
             print(
-                f"/{args.since_command} was never invoked in {args.transcript_file}",
+                f"/{args.since_command} or ${args.since_command} was never invoked in {args.transcript_file}",
                 file=sys.stderr,
             )
             return 2
