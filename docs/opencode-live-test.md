@@ -92,3 +92,13 @@ sqlite3 "file:$HOME/.local/share/opencode/opencode.db?mode=ro" ".backup $M/home/
 ```
 
 After any 2.x start against the copy, every migrated session is in both schemas under one id, so `render()` reads it from V2 while `_render_legacy()` still reads the old rows. Comparing the two per session shows what the migration changed. Compare tool calls by id, not by position, because the migration drops some calls (subagent `task` calls) and shifts later positions. Record the real database's hash, size and mtime before the test and compare them afterwards. The copy holds the user's session contents: delete it when done.
+
+## OpenCode 2.5.1: split message parts
+
+If the database contains both session_message and session_part, assistant
+text and tool events may live in session_part, not in inline content. Match
+both the session ID and message ID. Order by message sequence and part ordinal.
+Use the split text/tool events once when present and otherwise retain the
+inline fallback. Reasoning, injected messages, and other unsupported event
+types are not rendered as evidence. Point the adapter at a live database only
+when authorized and read-only. Do not retain or export rendered private transcripts.

@@ -419,6 +419,53 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
     def _render(self, session_id: str = "ses_v2") -> list[str]:
         return adapter.render(adapter._connect(self.db), session_id)
 
+    def test_v25_split_parts_restore_order_and_do_not_duplicate_inline_blocks(self) -> None:
+        # opencode 2.5.1 carries the assistant parts in a separate per-message
+        # relation. This session also contains both a split and an inline turn.
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER,"
+            " type TEXT, call_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT,"
+            " PRIMARY KEY(message_id, ordinal))"
+        )
+        split_id = "msg_split_ses_v2"
+        conn.execute(
+            "INSERT INTO session_message VALUES (?,?,?,?,?,?,?)",
+            (split_id, "ses_v2", "assistant", 7, 80, 81,
+             json.dumps(_v2_assistant({"type": "text", "text": "not another copy"}))),
+        )
+        call = _v2_tool("split-call", {
+            "status": "error", "input": {"command": "pytest"},
+            "error": {"type": "unknown", "message": "test failed"},
+        })
+        del call["id"]  # the relational call_id is a lossless fallback
+        for i, session, kind, call_id, data in [
+            (3, "ses_v2", "text", None, {"text": "second"}),
+            (2, "ses_v2", "tool", "split-call", call),
+            (1, "ses_v2", "text", None, {"text": "split marker_one"}),
+            (0, "ses_v2", "reasoning", None, {"text": "private reasoning"}),
+            (4, "foreign", "text", None, {"text": "cross-session leak"}),
+        ]:
+            conn.execute("INSERT INTO session_part VALUES (?,?,?,?,?,?,?,?)",
+                         (split_id, session, i, kind, call_id, 80, 81, json.dumps(data)))
+        conn.commit()
+        conn.close()
+
+        blocks = _blocks(self._render())
+        texts = [b["text"] for b in blocks if b["type"] == "text"]
+        self.assertEqual(texts, ["please fix the parser", "running the tests", "split marker_one", "second"])
+        use = next(b for b in blocks if b.get("id") == "split-call")
+        result = next(b for b in blocks if b.get("tool_use_id") == "split-call")
+        self.assertEqual(use["input"]["command"], "pytest")
+        self.assertEqual(result["content"], "test failed")
+        self.assertTrue(result["is_error"])
+        with adapter._connect(self.db) as readonly:
+            self.assertEqual(adapter.find_session(readonly, "split marker_one"), "ses_v2")
+            with self.assertRaisesRegex(SystemExit, "no session carries"):
+                adapter.find_session(readonly, "private reasoning")
+            with self.assertRaises(sqlite3.OperationalError):
+                readonly.execute("CREATE TABLE attempted_write (x)")
+
     def test_a_v2_session_id_renders_instead_of_being_refused(self) -> None:
         """The reported failure: `no messages for session` on every V2 id.
 

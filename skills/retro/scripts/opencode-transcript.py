@@ -212,6 +212,12 @@ def schema_of(conn: sqlite3.Connection, session_id: str) -> str | None:
     return None
 
 
+def _has_v2_parts(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part'"
+    ).fetchone() is not None
+
+
 def find_session(conn: sqlite3.Connection, token: str) -> str:
     """The session whose content carries `token`, or a refusal naming the ambiguity."""
     # `_` and `%` are LIKE wildcards, so an unescaped token matches more than it
@@ -230,6 +236,15 @@ def find_session(conn: sqlite3.Connection, token: str) -> str:
             )
         }
     )
+    if _has_v2_parts(conn):
+        # Match the actual renderable split parts, not internal reasoning.
+        rows = sorted(set(rows) | set(conn.execute(
+            "SELECT DISTINCT p.session_id FROM session_part p"
+            " JOIN session_message m ON m.id=p.message_id AND m.session_id=p.session_id"
+            " WHERE m.type='assistant' AND p.type IN ('text', 'tool')"
+            " AND p.data LIKE ? ESCAPE '\\'",
+            (f"%{escaped}%",),
+        )))
     if not rows:
         raise SystemExit(f"opencode-transcript: no session carries {token!r}")
     if len(rows) > 1:
@@ -546,8 +561,26 @@ def _cached_timeline(
 def _render_v2(conn: sqlite3.Connection, session_id: str) -> list[str]:
     timelines: dict = {}
     lines: list[str] = []
-    for role, data, timestamp, seq in conn.execute(
-        "SELECT type, data, time_created, seq FROM session_message WHERE session_id=? ORDER BY seq",
+    # V2.5+ may keep turns and ordered parts in separate tables; earlier V2
+    # stores equivalent blocks inline. A native split text/tool part is
+    # authoritative for that message, not an extra copy of inline blocks.
+    split: dict[str, list[dict]] = {}
+    if _has_v2_parts(conn):
+        for message_id, raw, part_type, call_id in conn.execute(
+            "SELECT p.message_id, p.data, p.type, p.call_id FROM session_part p"
+            " JOIN session_message m ON m.id=p.message_id AND m.session_id=p.session_id"
+            " WHERE p.session_id=? AND m.type='assistant'"
+            " AND p.type IN ('text', 'tool') ORDER BY m.seq, p.ordinal",
+            (session_id,),
+        ):
+            block = json.loads(raw)
+            # The relational type is canonical even if older copies omit it.
+            block["type"] = part_type
+            if part_type == "tool" and not block.get("id") and call_id:
+                block["id"] = call_id
+            split.setdefault(message_id, []).append(block)
+    for message_id, role, data, timestamp, seq in conn.execute(
+        "SELECT id, type, data, time_created, seq FROM session_message WHERE session_id=? ORDER BY seq",
         (session_id,),
     ).fetchall():
         data = json.loads(data)
@@ -555,6 +588,8 @@ def _render_v2(conn: sqlite3.Connection, session_id: str) -> list[str]:
             lines.extend(_events("user", _text(data.get("text")), [], timestamp))
         elif role == "assistant":
             directory, _ = _directory_at(conn, session_id, seq, timelines)
+            if message_id in split:
+                data["content"] = split[message_id]
             blocks, results = _v2_assistant(data, directory)
             lines.extend(_events("assistant", blocks, results, timestamp))
     return lines
