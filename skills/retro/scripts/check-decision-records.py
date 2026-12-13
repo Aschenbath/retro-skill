@@ -36,6 +36,9 @@ A record without a Touches field is reported as unanchored, not as an error.
 Frontmatter that is not valid YAML (a glob starting with * must be quoted
 there) is reported in the record as frontmatter_error.
 
+Numbered TYPO3 reStructuredText ADRs appear in the read-only inventory.
+Their presence alone does not declare a policy or supply verified anchors.
+
 Accepted declaration lines in AGENTS.md (list markers and bold are ignored):
 
     ADRs: yes — `docs/adr/`
@@ -120,7 +123,7 @@ _DECL = re.compile(
 )
 _READ_ADRS = re.compile(
     r"^(?:\*\*important:\*\*\s+)?(?:before making architectural changes,\s+)?"
-    r"read (?:the )?(?:relevant )?ADRs in `([^`\n]+)`(?:[.!](?=\s|$)|$)",
+    r"(?:read|review) (?:the )?(?:relevant )?ADRs in `([^`\n]+)`(?:[.!](?=\s|$)|$)",
     re.IGNORECASE,
 )
 _FIELD = re.compile(rf"^{_BOLD}(status|touches){_BOLD}\s*:{_BOLD}(.*)$", re.IGNORECASE)
@@ -1068,8 +1071,73 @@ def _check_record(repo: Path, rec: dict) -> None:
             rec["missing"].append(touch)
 
 
+_RST_ADR = re.compile(r"adr-?([0-9]+)", re.IGNORECASE)
+_RST_TITLE = re.compile(r"ADR-([0-9]+):\s+\S", re.IGNORECASE)
+
+
+def _rst_status(lines: list[str]) -> str | None:
+    """Read the status field or first section. Never expand RST directives."""
+    for i, line in enumerate(lines):
+        if line.startswith(":Status:"):
+            return line.removeprefix(":Status:").strip() or None
+        if not line or line.startswith((" ", "..", ":")):
+            continue
+        if line != "Status" or lines[i + 1 : i + 2] != ["======"]:
+            break
+        paragraph = []
+        for part in lines[i + 2 :]:
+            if part.strip():
+                paragraph.append(part.strip())
+            elif paragraph:
+                break
+        return " ".join(paragraph) or None
+    return None
+
+
+def _rst_record(repo: Path, path: Path) -> dict | None:
+    number = _RST_ADR.match(path.stem)
+    if not number or path.is_symlink() or not path.is_file():
+        return None
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    for i, line in enumerate(lines[:-1]):
+        heading = _RST_TITLE.match(line)
+        if not heading or not re.fullmatch(r"={3,}", lines[i + 1]):
+            continue
+        if heading[1] != number[1]:
+            return None
+        return {
+            "kind": "adr",
+            "path": path.relative_to(repo).as_posix(),
+            "line": i + 1,
+            "title": line,
+            "status": _rst_status(lines[i + 2 :]),
+            "touches": [],
+            "revisit": None,
+        }
+    return None
+
+
+def _rst_records(repo: Path, policy: dict) -> list[dict]:
+    """Inventory numbered records without changing the project's chosen destination."""
+    if policy["adr_dir"]:
+        roots = [policy["adr_dir"]]
+    elif policy["status"] == "undefined":
+        roots = ["Documentation/Adr", "Documentation/Developer/Adr"]
+    else:
+        return []
+    records = []
+    directories = {_inside(repo, root) for root in roots}
+    for directory in sorted(d for d in directories if d and d.is_dir()):
+        for path in sorted(directory.glob("*.rst")):
+            if record := _rst_record(repo, path):
+                records.append(record)
+    return records
+
+
 def collect_records(repo: Path, policy: dict) -> list[dict]:
-    records = _rule_records(repo) + _adr_records(repo, policy)
+    records = (
+        _rule_records(repo) + _adr_records(repo, policy) + _rst_records(repo, policy)
+    )
     for rec in records:
         _check_record(repo, rec)
     return records

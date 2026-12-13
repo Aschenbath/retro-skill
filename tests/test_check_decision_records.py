@@ -234,6 +234,72 @@ class PolicyTest(unittest.TestCase):
         )
         self.assertEqual(self.repo.report()["policy"]["status"], "no")
 
+    def test_review_instruction_reads_numbered_rst_even_without_guide(self):
+        self.repo.write("AGENTS.md", "3. Review ADRs in `Documentation/Developer/Adr/`")
+        self.repo.write(
+            "Documentation/Developer/Adr/ADR-055-Policy.rst",
+            ".. include:: /Includes.rst.txt\n\n=================\nADR-055: Policy\n=================\n"
+            "\n.. contents:: Index\n   :local:\n\nStatus\n======\n\nAccepted. Builds on\n"
+            "an older decision.\n\nContext\n=======\n\nTouches: private.py\n",
+        )
+        report = self.repo.report(["private.py"])
+        self.assertEqual(report["policy"]["adr_dir"], "Documentation/Developer/Adr/")
+        self.assertEqual(signals(report), ["E7"])  # guide is still missing
+        (record,) = report["records"]
+        self.assertEqual((record["line"], record["title"]), (4, "ADR-055: Policy"))
+        self.assertEqual(record["status"], "Accepted. Builds on an older decision.")
+        self.assertEqual(record["touches"], [])
+        self.assertFalse(report["changed_hits"])
+
+    def test_rst_inventory_does_not_invent_policy_or_follow_includes(self):
+        self.repo.write("AGENTS.md", "See the architecture guide.")
+        root = "Documentation/Adr/"
+        self.repo.write(root + "Index.rst", ".. include:: ../../Other.rst")
+        self.repo.write("Other.rst", "ADR-123: Other\n================")
+        self.repo.write(
+            root + "Adr001Start.rst",
+            "ADR-001: Start\n==============\n\n:Status: Proposed\n:Date: 2026-03-14",
+        )
+        self.repo.write(
+            root + "Adr002Other.rst", "ADR-003: Mismatch\n================="
+        )
+        self.repo.write(
+            root + "Adr004Example.rst",
+            "::\n\n    ADR-004: Example\n    ================",
+        )
+        self.repo.write(
+            root + "Adr005Old.rst",
+            "ADR-005: Old\n============\n\nStatus\n======\n\nPartly superseded",
+        )
+        report = self.repo.report()
+        self.assertEqual(report["policy"]["status"], "undefined")
+        self.assertIsNone(report["policy"]["adr_dir"])
+        self.assertEqual(signals(report), ["E7"])
+        self.assertEqual(report["summary"]["adr_records"], 2)
+        self.assertEqual(
+            [r["status"] for r in report["records"]], ["Proposed", "Partly superseded"]
+        )
+        self.assertFalse(any(r["active"] for r in report["records"]))
+
+    def test_rst_inventory_respects_no_conflicts_and_confinement(self):
+        path = self.repo.write(
+            "Documentation/Adr/Adr001Choice.rst", "ADR-001: Choice\n================"
+        )
+        for policy in (
+            "ADRs: no — use PRs",
+            "ADRs: yes — `docs/adr/`",
+            "ADRs: no — PRs\n\nReview ADRs in `Documentation/Adr/`",
+        ):
+            self.repo.write("AGENTS.md", policy)
+            self.assertEqual(self.repo.report()["summary"]["adr_records"], 0)
+        self.repo.write("AGENTS.md", "No declaration.")
+        with tempfile.TemporaryDirectory() as external:
+            outside = Path(external) / path.name
+            outside.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+            path.unlink()
+            path.symlink_to(outside)
+            self.assertEqual(self.repo.report()["summary"]["adr_records"], 0)
+
 
 class RecordTest(unittest.TestCase):
     def setUp(self):
