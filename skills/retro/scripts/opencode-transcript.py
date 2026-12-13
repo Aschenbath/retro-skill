@@ -39,7 +39,9 @@ A database that has neither table set is refused.
 THE SESSION IS FOUND BY CONTENT. `--match` takes any token from the session under
 review and greps the stored JSON for it, exactly as `references/workflow.md`
 requires of the Claude path: several sessions share one project, so the newest row
-is regularly somebody else's. `--session` skips the search when the id is known.
+is regularly somebody else's. On a database with `session_part`, the `text` and
+`tool` parts of assistant messages are searched too; reasoning parts are not.
+`--session` skips the search when the id is known.
 
 THE LEGACY MAPPING, and the two places it had to be discovered by measuring:
 
@@ -226,6 +228,15 @@ def schema_of(conn: sqlite3.Connection, session_id: str) -> str | None:
     return None
 
 
+def _has_v2_parts(conn: sqlite3.Connection) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part'"
+        ).fetchone()
+        is not None
+    )
+
+
 def find_session(conn: sqlite3.Connection, token: str) -> str:
     """The session whose content carries `token`, or a refusal naming the ambiguity."""
     # `_` and `%` are LIKE wildcards, so an unescaped token matches more than it
@@ -244,6 +255,20 @@ def find_session(conn: sqlite3.Connection, token: str) -> str:
             )
         }
     )
+    if _has_v2_parts(conn):
+        # Match the actual renderable split parts, not internal reasoning.
+        rows = sorted(
+            set(rows)
+            | set(
+                conn.execute(
+                    "SELECT DISTINCT p.session_id FROM session_part p"
+                    " JOIN session_message m ON m.id=p.message_id AND m.session_id=p.session_id"
+                    " WHERE m.type='assistant' AND p.type IN ('text', 'tool')"
+                    " AND p.data LIKE ? ESCAPE '\\'",
+                    (f"%{escaped}%",),
+                )
+            )
+        )
     if not rows:
         raise SystemExit(f"opencode-transcript: no session carries {token!r}")
     if len(rows) > 1:
@@ -595,15 +620,17 @@ def _v2_user_text(role: str, data: dict) -> str | None:
 def _v2_parts(conn: sqlite3.Connection, session_id: str) -> dict[str, list[dict]]:
     """Read separately stored assistant blocks in ordinal order when present."""
     parts: dict[str, list[dict]] = {}
-    if not conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part'"
-    ).fetchone():
+    if not _has_v2_parts(conn):
         return parts
-    for message_id, raw in conn.execute(
-        "SELECT message_id, data FROM session_part WHERE session_id=? ORDER BY message_id, ordinal",
+    for message_id, part_type, raw in conn.execute(
+        "SELECT message_id, type, data FROM session_part WHERE session_id=? ORDER BY message_id, ordinal",
         (session_id,),
     ):
-        parts.setdefault(message_id, []).append(json.loads(raw))
+        block = json.loads(raw)
+        # opencode takes a part's type from the column (`decodePartRowSync` in
+        # history.ts), so a `data` without its own `type` still renders.
+        block["type"] = part_type
+        parts.setdefault(message_id, []).append(block)
     return parts
 
 
