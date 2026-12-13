@@ -22,7 +22,11 @@ TWO SCHEMAS, chosen per session by which table holds its rows:
 
   · V2 (opencode 2.x): `session_v2` + `session_message`, one row per message,
     ordered by `seq`. The role is the `type` COLUMN — `data` carries no `role` —
-    and an assistant's blocks sit in `data.content[]`;
+    and an assistant's blocks sit in `data.content[]` on older 2.x versions.
+    From OpenCode 2.4, assistant blocks are separate `session_part` rows
+    ordered by `ordinal` for each message, with `data.content[]` left empty.
+    Checked against a real session recorded as OpenCode 2.4.4 on 2026-12-13:
+    the regression test contains redacted text and shell parts from that session;
   · legacy (opencode 1.x): `message` + `part`, the role in `message.data` and the
     blocks in `part.data`, one row each.
 
@@ -566,42 +570,51 @@ def _is_chat_quote(data: dict) -> bool:
     return isinstance(context, dict) and context.get("kind") == "chat-quote"
 
 
+def _v2_user_text(role: str, data: dict) -> str | None:
+    """Return only human-authored text, never the surrounding quote wrapper."""
+    if role == "user":
+        text = data.get("text")
+    elif role == "synthetic" and _is_chat_quote(data):
+        text = data["metadata"]["openchamberContext"].get("text")
+    else:
+        return None
+    return text if isinstance(text, str) else None
+
+
+def _v2_parts(conn: sqlite3.Connection, session_id: str) -> dict[str, list[dict]]:
+    """Read separately stored assistant blocks in ordinal order when present."""
+    parts: dict[str, list[dict]] = {}
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part'"
+    ).fetchone():
+        return parts
+    for message_id, raw in conn.execute(
+        "SELECT message_id, data FROM session_part WHERE session_id=? ORDER BY message_id, ordinal",
+        (session_id,),
+    ):
+        parts.setdefault(message_id, []).append(json.loads(raw))
+    return parts
+
+
 def _render_v2(conn: sqlite3.Connection, session_id: str) -> list[str]:
     timelines: dict = {}
     lines: list[str] = []
-    has_parts = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part'"
-    ).fetchone()
-    parts: dict[str, list[dict]] = {}
-    if has_parts:
-        for message_id, raw in conn.execute(
-            "SELECT message_id, data FROM session_part WHERE session_id=? ORDER BY message_id, ordinal",
-            (session_id,),
-        ):
-            parts.setdefault(message_id, []).append(json.loads(raw))
+    parts = _v2_parts(conn, session_id)
     for message_id, role, data, timestamp, seq in conn.execute(
         "SELECT id, type, data, time_created, seq FROM session_message WHERE session_id=? ORDER BY seq",
         (session_id,),
     ).fetchall():
         data = json.loads(data)
-        if role == "user" or (role == "synthetic" and _is_chat_quote(data)):
-            text = data.get("text")
-            if role == "synthetic":
-                text = data["metadata"]["openchamberContext"].get("text")
-            lines.extend(
-                _events(
-                    "user",
-                    _text(text if isinstance(text, str) else None),
-                    [],
-                    timestamp,
-                )
-            )
-        elif role == "assistant":
+        if role == "assistant":
             directory, _ = _directory_at(conn, session_id, seq, timelines)
             if not data.get("content") and message_id in parts:
                 data["content"] = parts[message_id]
             blocks, results = _v2_assistant(data, directory)
             lines.extend(_events("assistant", blocks, results, timestamp))
+        else:
+            lines.extend(
+                _events("user", _text(_v2_user_text(role, data)), [], timestamp)
+            )
     return lines
 
 

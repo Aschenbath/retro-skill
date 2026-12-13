@@ -551,21 +551,35 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
         conn.execute(
             "CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT)"
         )
-        for ordinal, data in enumerate(
-            [
-                {"type": "text", "text": "synthetic example"},
+        # Redacted excerpt of two session_part rows from a real OpenCode
+        # 2.4.4 session checked on 2026-12-13. Original ordinals and JSON
+        # fields are preserved; text, call ID, input and timestamps are
+        # replaced. The private reasoning part at ordinal 0 is omitted.
+        parts = [
+            (1, {"type": "text", "text": "redacted assistant text"}),
+            (
+                2,
                 {
                     "type": "tool",
                     "id": "call1",
                     "name": "shell",
+                    "executed": False,
                     "state": {
                         "status": "completed",
-                        "input": {"command": "printf example"},
+                        "input": {"command": "printf example", "timeout": 1000},
                         "content": [{"type": "text", "text": "example"}],
+                        "metadata": {
+                            "status": "completed",
+                            "truncated": False,
+                            "exit": 0,
+                        },
                     },
+                    "time": {"created": 1, "ran": 2, "completed": 3},
                 },
-            ]
-        ):
+            ),
+        ]
+        # Insert out of order so the assertion tests ORDER BY ordinal.
+        for ordinal, data in reversed(parts):
             conn.execute(
                 "INSERT INTO session_part VALUES (?, ?, ?, ?, ?)",
                 ("m_ses_parts", "ses_parts", ordinal, data["type"], json.dumps(data)),
@@ -577,6 +591,15 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
         self.assertEqual(
             [b["type"] for b in events[0]["message"]["content"]], ["text", "tool_use"]
         )
+        text, use = events[0]["message"]["content"]
+        self.assertEqual(text["text"], "redacted assistant text")
+        self.assertEqual(use["id"], "call1")
+        self.assertEqual(use["name"], "Bash")
+        self.assertEqual(use["input"]["command"], "printf example")
+        result = events[1]["message"]["content"][0]
+        self.assertEqual(result["tool_use_id"], use["id"])
+        self.assertEqual(result["content"], "example")
+        self.assertFalse(result["is_error"])
 
     def test_v2_rows_render_in_seq_order_with_role_from_the_type_column(self) -> None:
         texts = [b["text"] for b in _blocks(self._render()) if b["type"] == "text"]
