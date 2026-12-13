@@ -262,9 +262,20 @@ def render(conn: sqlite3.Connection, session_id: str) -> list[str]:
     # the rows the adapter goes on to read.
     if schema is None:
         raise SystemExit(f"opencode-transcript: no messages for session {session_id!r}")
-    if schema == "v2":
-        return _render_v2(conn, session_id)
-    return _render_legacy(conn, session_id)
+    # A render reads messages and parts in separate queries. One read
+    # transaction gives them one snapshot of a WAL database, so a turn that a
+    # running opencode commits between the queries cannot appear without its
+    # parts.
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN")
+    try:
+        if schema == "v2":
+            return _render_v2(conn, session_id)
+        return _render_legacy(conn, session_id)
+    finally:
+        if own:
+            conn.rollback()
 
 
 def _iso_timestamp(value: Any) -> Any:
@@ -607,8 +618,11 @@ def _render_v2(conn: sqlite3.Connection, session_id: str) -> list[str]:
         data = json.loads(data)
         if role == "assistant":
             directory, _ = _directory_at(conn, session_id, seq, timelines)
-            if not data.get("content") and message_id in parts:
-                data["content"] = parts[message_id]
+            if message_id in parts:
+                # As opencode's own reader (`withParts` in history.ts) does:
+                # the parts, then any inline content an older build wrote to
+                # the message after its parts were split.
+                data["content"] = parts[message_id] + (data.get("content") or [])
             blocks, results = _v2_assistant(data, directory)
             lines.extend(_events("assistant", blocks, results, timestamp))
         else:

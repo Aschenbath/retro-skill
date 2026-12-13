@@ -23,6 +23,7 @@ import tempfile
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
+from unittest import mock
 
 
 def _load(name: str, filename: str):
@@ -600,6 +601,79 @@ class OpencodeV2TranscriptTest(unittest.TestCase):
         self.assertEqual(result["tool_use_id"], use["id"])
         self.assertEqual(result["content"], "example")
         self.assertFalse(result["is_error"])
+
+    def test_v2_inline_content_after_split_parts_is_kept(self) -> None:
+        # An older build can write inline content to a message whose parts
+        # were already split; opencode reads the parts, then that content.
+        _v2_database(
+            self.db,
+            rows=[
+                (
+                    "m",
+                    "assistant",
+                    1,
+                    {"content": [{"type": "text", "text": "inline after split"}]},
+                )
+            ],
+            session_id="ses_mixed",
+        )
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO session_part VALUES (?, ?, ?, ?, ?)",
+            (
+                "m_ses_mixed",
+                "ses_mixed",
+                1,
+                "text",
+                json.dumps({"type": "text", "text": "split part"}),
+            ),
+        )
+        conn.commit()
+        conn.close()
+        texts = [b["text"] for b in _blocks(self._render("ses_mixed"))]
+        self.assertEqual(texts, ["split part", "inline after split"])
+
+    def test_v2_render_reads_messages_and_parts_from_one_snapshot(self) -> None:
+        _v2_database(
+            self.db,
+            rows=[
+                ("m", "assistant", 1, {"content": [{"type": "text", "text": "early"}]})
+            ],
+            session_id="ses_snap",
+        )
+        writer = sqlite3.connect(self.db)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute(
+            "CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT)"
+        )
+        writer.commit()
+        original = adapter._v2_parts
+
+        def parts_then_commit(conn, session_id):
+            parts = original(conn, session_id)
+            # A running opencode commits the next turn between the two reads.
+            writer.execute(
+                "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "late",
+                    "ses_snap",
+                    "assistant",
+                    2,
+                    10,
+                    10,
+                    json.dumps({"content": [{"type": "text", "text": "late"}]}),
+                ),
+            )
+            writer.commit()
+            return parts
+
+        with mock.patch.object(adapter, "_v2_parts", parts_then_commit):
+            texts = [b["text"] for b in _blocks(self._render("ses_snap"))]
+        writer.close()
+        self.assertEqual(texts, ["early"])
 
     def test_v2_rows_render_in_seq_order_with_role_from_the_type_column(self) -> None:
         texts = [b["text"] for b in _blocks(self._render()) if b["type"] == "text"]
