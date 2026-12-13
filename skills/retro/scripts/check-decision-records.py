@@ -1091,8 +1091,18 @@ def _check_record(repo: Path, rec: dict) -> None:
             rec["missing"].append(touch)
 
 
-_RST_ADR = re.compile(r"adr-?([0-9]+)", re.IGNORECASE)
-_RST_TITLE = re.compile(r"ADR-([0-9]+):\s+\S", re.IGNORECASE)
+_RST_ADR = re.compile(r"adr-?(\d+)", re.IGNORECASE | re.ASCII)
+_RST_TITLE = re.compile(r"ADR-(?a:(\d+)):\s+\S", re.IGNORECASE)
+
+
+def _rst_paragraph(lines: list[str]) -> str | None:
+    paragraph = []
+    for part in lines:
+        if part.strip():
+            paragraph.append(part.strip())
+        elif paragraph:
+            break
+    return " ".join(paragraph) or None
 
 
 def _rst_status(lines: list[str]) -> str | None:
@@ -1104,13 +1114,7 @@ def _rst_status(lines: list[str]) -> str | None:
             continue
         if line != "Status" or lines[i + 1 : i + 2] != ["======"]:
             break
-        paragraph = []
-        for part in lines[i + 2 :]:
-            if part.strip():
-                paragraph.append(part.strip())
-            elif paragraph:
-                break
-        return " ".join(paragraph) or None
+        return _rst_paragraph(lines[i + 2 :])
     return None
 
 
@@ -1137,14 +1141,18 @@ def _rst_record(repo: Path, path: Path) -> dict | None:
     return None
 
 
+def _rst_roots(policy: dict) -> list[str]:
+    """Only fall back to TYPO3 conventions in the absence of a policy."""
+    if policy["adr_dir"]:
+        return [policy["adr_dir"]]
+    if policy["status"] == "undefined":
+        return ["Documentation/Adr", "Documentation/Developer/Adr"]
+    return []
+
+
 def _rst_records(repo: Path, policy: dict) -> list[dict]:
     """Inventory numbered records without changing the project's chosen destination."""
-    if policy["adr_dir"]:
-        roots = [policy["adr_dir"]]
-    elif policy["status"] == "undefined":
-        roots = ["Documentation/Adr", "Documentation/Developer/Adr"]
-    else:
-        return []
+    roots = _rst_roots(policy)
     records = []
     directories = {_inside(repo, root) for root in roots}
     for directory in sorted(d for d in directories if d):
