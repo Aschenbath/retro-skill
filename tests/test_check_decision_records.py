@@ -15,6 +15,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -280,6 +281,26 @@ class PolicyTest(unittest.TestCase):
             [r["status"] for r in report["records"]], ["Proposed", "Partly superseded"]
         )
         self.assertFalse(any(r["active"] for r in report["records"]))
+
+    def test_unreadable_rst_does_not_hide_policy_or_other_decisions(self):
+        unreadable = self.repo.write("Documentation/Adr/Adr001Private.rst")
+        self.repo.write(
+            "Documentation/Adr/Adr002Public.rst", "ADR-002: Public\n==============="
+        )
+        read = Path.read_text
+
+        def denied(path, *args, **kwargs):
+            if path == unreadable:
+                raise PermissionError("access denied")
+            return read(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", denied):
+            report = self.repo.report()
+        self.assertEqual(signals(report), ["E7"])
+        self.assertEqual(report["policy"]["status"], "undefined")
+        self.assertEqual([r["title"] for r in report["records"]], ["ADR-002: Public"])
+        self.assertIn("Documentation/Adr/Adr001Private.rst", cdr._text(report))
+        self.assertIn("PermissionError", json.dumps(report))
 
     def test_rst_inventory_respects_no_conflicts_and_confinement(self):
         path = self.repo.write(

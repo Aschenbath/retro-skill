@@ -1129,7 +1129,15 @@ def _rst_records(repo: Path, policy: dict) -> list[dict]:
     directories = {_inside(repo, root) for root in roots}
     for directory in sorted(d for d in directories if d and d.is_dir()):
         for path in sorted(directory.glob("*.rst")):
-            if record := _rst_record(repo, path):
+            try:
+                record = _rst_record(repo, path)
+            except OSError as exc:
+                rel = path.relative_to(repo).as_posix()
+                policy["problems"].append(
+                    f"could not read RST decision {rel} ({type(exc).__name__})"
+                )
+                continue
+            if record:
                 records.append(record)
     return records
 
