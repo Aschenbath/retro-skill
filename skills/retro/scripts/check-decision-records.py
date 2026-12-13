@@ -36,6 +36,9 @@ A record without a Touches field is reported as unanchored, not as an error.
 Frontmatter that is not valid YAML (a glob starting with * must be quoted
 there) is reported in the record as frontmatter_error.
 
+Numbered TYPO3 reStructuredText ADRs appear in the read-only inventory.
+Their presence alone does not declare a policy or supply verified anchors.
+
 Accepted declaration lines in AGENTS.md (list markers and bold are ignored):
 
     ADRs: yes — `docs/adr/`
@@ -120,7 +123,7 @@ _DECL = re.compile(
 )
 _READ_ADRS = re.compile(
     r"^(?:\*\*important:\*\*\s+)?(?:before making architectural changes,\s+)?"
-    r"read (?:the )?(?:relevant )?ADRs in `([^`\n]+)`(?:[.!](?=\s|$)|$)",
+    r"(?:read|review) (?:the )?(?:relevant )?ADRs in `([^`\n]+)`(?:[.!](?=\s|$)|$)",
     re.IGNORECASE,
 )
 _FIELD = re.compile(rf"^{_BOLD}(status|touches){_BOLD}\s*:{_BOLD}(.*)$", re.IGNORECASE)
@@ -256,6 +259,22 @@ def _dir_key(rest: str, codes: list[str], links: list[str]) -> str:
     return _strip_dot_slash(first.strip().rstrip(".,;")).rstrip("/")
 
 
+def _decision_entries(
+    repo: Path, directory: Path, problems: list[str]
+) -> list[Path] | None:
+    """Missing optional roots are normal. Report an inaccessible root once."""
+    try:
+        return sorted(directory.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        rel = directory.relative_to(repo).as_posix()
+        problem = f"could not list ADR directory {rel}/ ({type(exc).__name__})"
+        if problem not in problems:
+            problems.append(problem)
+        return None
+
+
 def _check_adr_dir(target: str, repo: Path) -> tuple[str | None, list[str]]:
     """The directory a yes-declaration names, and what the repository says about it."""
     if not target:
@@ -266,9 +285,13 @@ def _check_adr_dir(target: str, repo: Path) -> tuple[str | None, list[str]]:
         return adr_dir, [
             f"the declared ADR directory {adr_dir} lies outside the repository"
         ]
-    if not d.is_dir():
-        return adr_dir, [f"the declared ADR directory {adr_dir} does not exist"]
-    if not any(p.name.lower() == "agents.md" for p in d.iterdir()):
+    problems: list[str] = []
+    entries = _decision_entries(repo, d, problems)
+    if entries is None:
+        return adr_dir, problems or [
+            f"the declared ADR directory {adr_dir} does not exist"
+        ]
+    if not any(p.name.lower() == "agents.md" for p in entries):
         return adr_dir, [
             f"the declared ADR directory {adr_dir} has no {AGENTS_MD} of its own"
         ]
@@ -996,8 +1019,8 @@ def _directory_sources(repo: Path, policy: dict) -> dict[Path, set[str]]:
     # A missing guide does not hide records. Conflicts leave both sources unset.
     sources: dict[Path, set[str]] = {}
     directory = _inside(repo, policy["adr_dir"]) if policy["adr_dir"] else None
-    if directory and directory.is_dir():
-        for path in sorted(directory.iterdir()):
+    if directory:
+        for path in _decision_entries(repo, directory, policy["problems"]) or []:
             if not _is_record_file(path):
                 continue
             target = _inside(repo, path.relative_to(repo).as_posix())
@@ -1068,8 +1091,91 @@ def _check_record(repo: Path, rec: dict) -> None:
             rec["missing"].append(touch)
 
 
+_RST_ADR = re.compile(r"adr-?(\d+)", re.IGNORECASE | re.ASCII)
+_RST_TITLE = re.compile(r"ADR-(?a:(\d+)):\s+\S", re.IGNORECASE)
+
+
+def _rst_paragraph(lines: list[str]) -> str | None:
+    paragraph = []
+    for part in lines:
+        if part.strip():
+            paragraph.append(part.strip())
+        elif paragraph:
+            break
+    return " ".join(paragraph) or None
+
+
+def _rst_status(lines: list[str]) -> str | None:
+    """Read the status field or first section. Never expand RST directives."""
+    for i, line in enumerate(lines):
+        if line.startswith(":Status:"):
+            return line.removeprefix(":Status:").strip() or None
+        if not line or line.startswith((" ", "..", ":")):
+            continue
+        if line != "Status" or lines[i + 1 : i + 2] != ["======"]:
+            break
+        return _rst_paragraph(lines[i + 2 :])
+    return None
+
+
+def _rst_record(repo: Path, path: Path) -> dict | None:
+    number = _RST_ADR.match(path.stem)
+    if not number or path.is_symlink() or not path.is_file():
+        return None
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    for i, line in enumerate(lines[:-1]):
+        heading = _RST_TITLE.match(line)
+        if not heading or not re.fullmatch(r"={3,}", lines[i + 1]):
+            continue
+        if heading[1] != number[1]:
+            return None
+        return {
+            "kind": "adr",
+            "path": path.relative_to(repo).as_posix(),
+            "line": i + 1,
+            "title": line,
+            "status": _rst_status(lines[i + 2 :]),
+            "touches": [],
+            "revisit": None,
+        }
+    return None
+
+
+def _rst_roots(policy: dict) -> list[str]:
+    """Only fall back to TYPO3 conventions in the absence of a policy."""
+    if policy["adr_dir"]:
+        return [policy["adr_dir"]]
+    if policy["status"] == "undefined":
+        return ["Documentation/Adr", "Documentation/Developer/Adr"]
+    return []
+
+
+def _rst_records(repo: Path, policy: dict) -> list[dict]:
+    """Inventory numbered records without changing the project's chosen destination."""
+    roots = _rst_roots(policy)
+    records = []
+    directories = {_inside(repo, root) for root in roots}
+    for directory in sorted(d for d in directories if d):
+        for path in _decision_entries(repo, directory, policy["problems"]) or []:
+            if path.suffix.lower() != ".rst":
+                continue
+            try:
+                record = _rst_record(repo, path)
+            except OSError as exc:
+                rel = path.relative_to(repo).as_posix()
+                policy["problems"].append(
+                    f"could not read RST decision {rel} ({type(exc).__name__})"
+                )
+                continue
+            if record:
+                records.append(record)
+    return records
+
+
 def collect_records(repo: Path, policy: dict) -> list[dict]:
-    records = _rule_records(repo) + _adr_records(repo, policy)
+    records = (
+        _rule_records(repo) + _adr_records(repo, policy) + _rst_records(repo, policy)
+    )
     for rec in records:
         _check_record(repo, rec)
     return records

@@ -78,6 +78,13 @@ why — is a `project-rule` too. Its place is the one the root `AGENTS.md`
   declares, as `**ADRs:** yes — <directory>` or
   `**ADRs:** no — <where decisions are recorded instead>`. An instruction
   such as “read the relevant ADRs in `docs/adr/`” also declares the directory.
+  “Review ADRs in `Documentation/Developer/Adr/`” has the same effect.
+
+For TYPO3, the reader lists numbered reStructuredText ADRs in the declared
+directory. Without a declaration it checks `Documentation/Adr/` and
+`Documentation/Developer/Adr/` for existing decisions. These records give
+context only. Discovery leaves E7, the authoring destination and anchor
+verification unchanged. The reader never expands RST includes.
 
 - With `yes`, write a new record in that directory and follow its `AGENTS.md`.
 - With `no`, write the decision where the declaration says.
